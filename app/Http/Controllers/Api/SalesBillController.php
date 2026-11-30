@@ -1089,11 +1089,11 @@ class SalesBillController extends Controller
             ], 400);
         }
 
+        $walletAmount = collect($request->payments)->where('method', 'wallet')->sum('amount');
         $bill = SalesBill::findOrFail($request->sales_bill_id);
         $this->authorizeBillAccess($bill, Auth::user());
 
-        // prevent duplicate
-        if ($bill->last_idempotency_key_payment === $idempotencyKey) {
+        if ($walletAmount <= 0 && $bill->last_idempotency_key_payment === $idempotencyKey) {
             return response()->json([
                 'status' => true,
                 'message' => 'Duplicate request ignored. Returning previous result.',
@@ -1104,10 +1104,47 @@ class SalesBillController extends Controller
         DB::beginTransaction();
 
         try {
-
-            $walletAmount = collect($request->payments)->where('method', 'wallet')->sum('amount');
-
             if ($walletAmount > 0) {
+                $bill = SalesBill::whereKey($request->sales_bill_id)
+                    ->lockForUpdate()
+                    ->firstOrFail();
+                $this->authorizeBillAccess($bill, Auth::user());
+
+                $requestAlreadyProcessed = DB::table('sales_bill_wallet_payment_requests')
+                    ->where('sales_bill_id', $bill->id)
+                    ->where('idempotency_key', $idempotencyKey)
+                    ->exists();
+
+                if ($requestAlreadyProcessed || $bill->last_idempotency_key_payment === $idempotencyKey) {
+                    DB::commit();
+
+                    return response()->json([
+                        'status' => true,
+                        'message' => 'Duplicate request ignored. Returning previous result.',
+                        'bill' => $bill->load('payments'),
+                    ]);
+                }
+
+                $payableAmount = max((float) $bill->total_amount - (float) $bill->points_discount_amount, 0);
+                $requestedTotal = collect($request->payments)->sum(fn ($payment) => (float) $payment['amount']);
+                $remainingDue = max($payableAmount - (float) $bill->paid_amount, 0);
+
+                if ($requestedTotal > $remainingDue) {
+                    DB::rollBack();
+
+                    return response()->json([
+                        'status' => false,
+                        'message' => 'Payment exceeds remaining due amount for this bill.',
+                    ], 422);
+                }
+
+                DB::table('sales_bill_wallet_payment_requests')->insert([
+                    'sales_bill_id' => $bill->id,
+                    'idempotency_key' => $idempotencyKey,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]);
+
                 if (! $bill->customer_id) {
                     throw new \Exception('Wallet payment requires a customer on this bill.');
                 }
@@ -1135,7 +1172,6 @@ class SalesBillController extends Controller
             }
 
             $payableAmount = max((float) $bill->total_amount - (float) $bill->points_discount_amount, 0);
-
             $totalPaid = 0;
             $cashReceivedSum = 0;
             $onlineReceivedSum = 0;
