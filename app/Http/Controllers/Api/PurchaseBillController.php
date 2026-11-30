@@ -1239,51 +1239,99 @@ class PurchaseBillController extends Controller
         }
     }
 
-    public function supplierRanking(Request $request)
-    {
-        $query = PurchaseBill::query()
-            ->select(
-                'supplier_id',
-                DB::raw('SUM(total_amount) as total_amount'),
-                DB::raw('SUM(total_tax) as total_tax'),
-                DB::raw('COUNT(*) as bill_count')
-            )
-            ->groupBy('supplier_id');
+   
+public function supplierRanking(Request $request)
+{
+    $query = PurchaseBill::query()
+        ->select(
+            'supplier_id',
+            'store_id',
+            DB::raw('SUM(total_amount) as total_amount'),
+            DB::raw('SUM(total_tax) as total_tax'),
+            DB::raw('COUNT(*) as bill_count')
+        )
+        ->groupBy('supplier_id', 'store_id');
 
-        if ($request->filled('date_from') && $request->filled('date_to')) {
-            $query->whereBetween('bill_date', [$request->date_from, $request->date_to]);
-        }
-        if ($request->filled('branch_id')) {
-            $query->where('branch_id', $request->branch_id);
-        }
-        if ($request->filled('store_id')) {
-            $query->where('store_id', $request->store_id);
-        }
-
-        $rows = $query->get();
-        $grandTotal = $rows->sum('total_amount');
-
-        $suppliers = Supplier::whereIn('id', $rows->pluck('supplier_id'))
-            ->pluck('name', 'id');
-
-        $result = $rows->map(function ($row) use ($suppliers, $grandTotal) {
-            return [
-                'supplier_id' => $row->supplier_id,
-                'supplier_name' => $suppliers[$row->supplier_id] ?? 'Unknown Supplier',
-                'total_amount' => (float) $row->total_amount,
-                'total_tax' => (float) $row->total_tax,
-                'bill_count' => (int) $row->bill_count,
-                'share_pct' => $grandTotal > 0
-                    ? round(($row->total_amount / $grandTotal) * 100, 1)
-                    : 0,
-            ];
-        })->sortByDesc('total_amount')->values();
-
-        return response()->json([
-            'suppliers' => $result,
-            'grand_total' => $grandTotal,
+    if ($request->filled('date_from') && $request->filled('date_to')) {
+        $query->whereBetween('bill_date', [
+            $request->date_from,
+            $request->date_to
         ]);
     }
+
+    if ($request->filled('branch_id')) {
+        $query->where('branch_id', $request->branch_id);
+    }
+
+    if ($request->filled('store_id')) {
+        $query->where('store_id', $request->store_id);
+    }
+
+    $rows = $query->get();
+
+    $grandTotal = $rows->sum('total_amount');
+
+    $supplierIds = $rows->pluck('supplier_id')->unique();
+
+    $suppliers = Supplier::whereIn('id', $supplierIds)
+        ->pluck('name', 'id');
+
+    $result = $rows->map(function ($row) use ($suppliers, $grandTotal) {
+
+        $billIds = PurchaseBill::where('supplier_id', $row->supplier_id)
+            ->where('store_id', $row->store_id)
+            ->when(request()->filled('date_from') && request()->filled('date_to'), function ($q) {
+                $q->whereBetween('bill_date', [
+                    request('date_from'),
+                    request('date_to')
+                ]);
+            })
+            ->when(request()->filled('branch_id'), function ($q) {
+                $q->where('branch_id', request('branch_id'));
+            })
+            ->pluck('id');
+
+        $totalPaid = PurchasePayment::whereIn('purchase_bill_id', $billIds)
+            ->where('status', 'success')
+            ->sum('amount');
+
+        $totalReturned = PurchaseReturn::whereIn('purchase_bill_id', $billIds)
+            ->where('return_type', 'return')
+            ->sum('total_amount');
+
+        $totalAmount = (float) $row->total_amount;
+        $totalPaid = (float) $totalPaid;
+        $totalReturned = (float) $totalReturned;
+
+        $outstandingDue = max(
+            0,
+            $totalAmount - $totalReturned - $totalPaid
+        );
+
+        return [
+            'supplier_id' => $row->supplier_id,
+            'supplier_name' => $suppliers[$row->supplier_id] ?? 'Unknown Supplier',
+            'total_amount' => round($totalAmount, 2),
+            'total_tax' => (float) $row->total_tax,
+            'total_paid' => round($totalPaid, 2),
+            'total_returned' => round($totalReturned, 2),
+            'outstanding_due' => round($outstandingDue, 2),
+            'bill_count' => (int) $row->bill_count,
+            'share_pct' => $grandTotal > 0
+                ? round(($totalAmount / $grandTotal) * 100, 1)
+                : 0,
+        ];
+    });
+
+    // Highest outstanding due first
+    $result = $result->sortByDesc('outstanding_due')->values();
+
+    return response()->json([
+        'suppliers' => $result,
+        'grand_total' => (float) $grandTotal,
+    ]);
+}
+
 
     public function supplierDetail(Request $request, $supplier)
     {
