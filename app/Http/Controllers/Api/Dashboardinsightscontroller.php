@@ -1262,12 +1262,35 @@ class DashboardInsightsController extends Controller
 
         $this->scopeStore($base, $sm, $storeId);
         $this->onlyLive($base, $sm);
-        \Log::info('Expiry Branch Debug', [
-            'store_id' => $storeId,
-            'branch_id' => $branchId,
-            'stock_table' => $sm['table'],
-            'branch_column' => $sm['branch'],
-        ]);
+        // TEMP DEBUG (verify karke hata dena): har store ke expired batches DB mein kitne hain
+        // aur is user ke liye kitne count hue. storage/logs/laravel.log mein dekho.
+        try {
+            $dbgToday = Carbon::today()->toDateString();
+            $dbgAll = DB::table("{$sm['table']} as s")
+                ->join('products as dp', 'dp.id', '=', "s.{$sm['product']}")
+                ->whereRaw($this->availExpr($sm) . ' > 0')
+                ->whereNotNull($e)
+                ->whereDate($e, '<', $dbgToday);
+            $this->onlyLive($dbgAll, $sm);
+            $dbgByProductStore = (clone $dbgAll)->groupBy('dp.store_id')
+                ->selectRaw('dp.store_id as sid, COUNT(*) as c')->pluck('c', 'sid');
+            $dbgByBranch = $sm['branch']
+                ? (clone $dbgAll)->join('branches as db', 'db.id', '=', "s.{$sm['branch']}")
+                    ->groupBy('db.store_id')
+                    ->selectRaw('db.store_id as sid, COUNT(*) as c')->pluck('c', 'sid')
+                : null;
+            \Log::info('Expiry Scope Debug', [
+                'user_id' => auth()->id(),
+                'user_store_id' => $storeId,
+                'branch_filter' => $branchId,
+                'stock_table' => $sm['table'],
+                'expired_rows_by_PRODUCT_store(all stores)' => $dbgByProductStore,
+                'expired_rows_by_BRANCH_store(all stores)' => $dbgByBranch,
+                'expired_rows_counted_for_this_user' => (clone $base)->whereDate($e, '<', $dbgToday)->count(),
+            ]);
+        } catch (\Throwable $ex) {
+            \Log::warning('Expiry Scope Debug failed: ' . $ex->getMessage());
+        }
         if ($branchId && $sm['branch']) {
             $base->where("s.{$sm['branch']}", $branchId);
         }
