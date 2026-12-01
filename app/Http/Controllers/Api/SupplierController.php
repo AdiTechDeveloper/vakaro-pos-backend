@@ -61,69 +61,121 @@ class SupplierController extends Controller
         '38' => 'Ladakh',
     ];
 
-    public function index()
-    {
-        $user = Auth::user();
+   
+public function index(Request $request)
+{
+    $user = Auth::user();
 
-        if (! in_array($user->role, ['admin', 'manager'], true)) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Unauthorized',
-            ], 403);
-        }
-
-        $branchIds = null;
-
-        if ($user->role === 'manager') {
-            $branchIds = $user->branches()->pluck('branches.id')->toArray();
-        }
-
-        $suppliers = Supplier::where('store_id', $user->store_id)
-            ->with('store')
-            ->get()
-            ->map(function ($supplier) use ($user, $branchIds) {
-                $billsQuery = PurchaseBill::where('store_id', $user->store_id)
-                    ->where('supplier_id', $supplier->id);
-
-                if ($branchIds !== null) {
-                    $billsQuery->whereIn('branch_id', $branchIds);
-                }
-
-                $bills = $billsQuery->get(['id', 'total_amount']);
-
-                $billIds = $bills->pluck('id');
-
-                $totalPurchase = (float) $bills->sum('total_amount');
-
-                $totalPaid = $billIds->isEmpty()
-                    ? 0
-                    : (float) PurchasePayment::whereIn('purchase_bill_id', $billIds)
-                        ->where('status', 'success')
-                        ->sum('amount');
-
-                $totalReturned = $billIds->isEmpty()
-                    ? 0
-                    : (float) PurchaseReturn::whereIn('purchase_bill_id', $billIds)
-                        ->where('return_type', 'return')
-                        ->sum('total_amount');
-
-                $supplier->total_purchase = round($totalPurchase, 2);
-                $supplier->total_paid = round($totalPaid, 2);
-                $supplier->total_returned = round($totalReturned, 2);
-                $supplier->outstanding_due = round(
-                    max(0, $totalPurchase - $totalReturned - $totalPaid),
-                    2
-                );
-                $supplier->purchase_bill_count = $bills->count();
-
-                return $supplier;
-            });
-
+    if (! in_array($user->role, ['admin', 'manager'], true)) {
         return response()->json([
-            'status' => true,
-            'suppliers' => $suppliers,
-        ], 200);
+            'status' => false,
+            'message' => 'Unauthorized',
+        ], 403);
     }
+
+    $branchIds = null;
+
+    // Manager can only access assigned branches
+    if ($user->role === 'manager') {
+        $branchIds = $user->branches()
+            ->pluck('branches.id')
+            ->toArray();
+    }
+
+    $requestedBranchId = $request->input('branch_id');
+
+    // Admin can filter by selected branch
+    if ($user->role === 'admin' && !empty($requestedBranchId)) {
+        $branchIds = [(int) $requestedBranchId];
+    }
+
+    // Manager can filter only within assigned branches
+    if (
+        $user->role === 'manager' &&
+        !empty($requestedBranchId)
+    ) {
+        $requestedBranchId = (int) $requestedBranchId;
+
+        if (in_array($requestedBranchId, $branchIds)) {
+            $branchIds = [$requestedBranchId];
+        } else {
+            $branchIds = [];
+        }
+    }
+
+    $suppliers = Supplier::where('store_id', $user->store_id)
+        ->with('store')
+        ->get()
+        ->map(function ($supplier) use ($user, $branchIds) {
+
+            $billsQuery = PurchaseBill::where('store_id', $user->store_id)
+                ->where('supplier_id', $supplier->id);
+
+            if ($branchIds !== null) {
+                $billsQuery->whereIn('branch_id', $branchIds);
+            }
+
+            $bills = $billsQuery->get([
+                'id',
+                'total_amount',
+            ]);
+
+            $billIds = $bills->pluck('id');
+
+            $totalPurchase = (float) $bills->sum('total_amount');
+
+            $totalPaid = $billIds->isEmpty()
+                ? 0
+                : (float) PurchasePayment::whereIn(
+                    'purchase_bill_id',
+                    $billIds
+                )
+                    ->where('status', 'success')
+                    ->sum('amount');
+
+            $totalReturned = $billIds->isEmpty()
+                ? 0
+                : (float) PurchaseReturn::whereIn(
+                    'purchase_bill_id',
+                    $billIds
+                )
+                    ->where('return_type', 'return')
+                    ->sum('total_amount');
+
+            $outstandingDue = max(
+                0,
+                $totalPurchase - $totalReturned - $totalPaid
+            );
+
+            // Existing fields retained
+            $supplier->total_purchase = round($totalPurchase, 2);
+            $supplier->total_paid = round($totalPaid, 2);
+            $supplier->total_returned = round($totalReturned, 2);
+            $supplier->outstanding_due = round($outstandingDue, 2);
+            $supplier->purchase_bill_count = $bills->count();
+
+            // Frontend-compatible field names
+            $supplier->total_amount = round($totalPurchase, 2);
+            $supplier->bill_count = $bills->count();
+
+            return $supplier;
+        });
+
+    // Highest outstanding due first
+    $suppliers = $suppliers
+        ->sortByDesc('outstanding_due')
+        ->values();
+
+    return response()->json([
+        'status' => true,
+        'grand_total' => round(
+            $suppliers->sum('total_amount'),
+            2
+        ),
+        'suppliers' => $suppliers,
+    ], 200);
+}
+
 
     public function show($id)
     {
