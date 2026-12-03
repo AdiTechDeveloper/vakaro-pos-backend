@@ -13,8 +13,16 @@ class Supplier extends Model
         'contact',
         'address',
         'state',
+        'credit_days',
+        'credit_limit',
+        'payment_terms',
         'created_by',
         'updated_by'
+    ];
+
+    protected $casts = [
+        'credit_days' => 'integer',
+        'credit_limit' => 'float',
     ];
 
     public function store()

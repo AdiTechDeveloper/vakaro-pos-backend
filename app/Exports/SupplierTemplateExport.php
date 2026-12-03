@@ -46,6 +46,9 @@ class SupplierDataTemplateSheet implements
             'contact',
             'address',
             'state',
+            'credit_days',
+            'credit_limit',
+            'payment_terms',
         ];
     }
 
@@ -58,6 +61,9 @@ class SupplierDataTemplateSheet implements
                 '9876543210',
                 '123 Sample Street, Ahmedabad',
                 'Gujarat',
+                '30',
+                '100000',
+                '30 days credit',
             ],
         ];
     }
@@ -135,6 +141,24 @@ class SupplierInstructionsSheet implements
                 'Conditional',
                 'State is required unless a valid GSTIN is provided and the importer derives the state from it.',
                 'Gujarat',
+            ],
+            [
+                'credit_days',
+                'No (optional)',
+                'Number of days of credit the supplier allows. Leave blank if unknown; it can be added later by editing the supplier. Use 0 or "Immediate" for cash / advance payment.',
+                '30, 45, 60, "30 days", "2 months", Immediate',
+            ],
+            [
+                'credit_limit',
+                'No (optional)',
+                'Maximum outstanding amount the supplier allows. Leave blank if there is no limit.',
+                '100000',
+            ],
+            [
+                'payment_terms',
+                'No (optional)',
+                'Free-text note about the payment terms.',
+                '2% discount if paid within 10 days',
             ],
             [
                 'General rule',

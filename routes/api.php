@@ -164,19 +164,16 @@ Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.res
 Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.response', 'feature:suppliers'])->group(function () {
     Route::get('/suppliers/import-template', [SupplierController::class, 'downloadImportTemplate']);
     Route::post('/suppliers/import', [SupplierController::class, 'importExcel']);
+    // NOTE: fixed-path routes must stay ABOVE '/suppliers/{id}', otherwise {id} swallows them.
+    Route::get('/suppliers/rate-comparison', [SupplierController::class, 'rateComparison']);
+    Route::get('/suppliers/comparison-summary', [SupplierController::class, 'comparisonSummary']);
     Route::get('/suppliers', [SupplierController::class, 'index']);
     Route::get('/suppliers/{id}', [SupplierController::class, 'show']);
+    Route::get('/suppliers/{id}/profile', [SupplierController::class, 'profile']);
+    Route::get('/suppliers/{id}/purchase-history', [SupplierController::class, 'purchaseHistory']);
     Route::post('/suppliers', [SupplierController::class, 'store']);
     Route::put('/suppliers/{id}', [SupplierController::class, 'update']);
     Route::delete('/suppliers/{id}', [SupplierController::class, 'destroy']);
-    Route::get('/suppliers/{id}/purchase-history', [
-        SupplierController::class,
-        'purchaseHistory',
-    ]);
-    Route::get(
-        '/suppliers/rate-comparison',
-        [SupplierController::class, 'rateComparison']
-    );
 });
 
 // GST Rate routes
