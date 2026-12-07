@@ -11,6 +11,7 @@ class PurchasePayment extends Model
         'amount',
         'method',
         'reference',
+        'payment_group',
         'payment_date',
         'status',
         'updated_by',

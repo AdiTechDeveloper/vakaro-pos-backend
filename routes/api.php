@@ -171,6 +171,7 @@ Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.res
     Route::get('/suppliers/{id}', [SupplierController::class, 'show']);
     Route::get('/suppliers/{id}/profile', [SupplierController::class, 'profile']);
     Route::get('/suppliers/{id}/purchase-history', [SupplierController::class, 'purchaseHistory']);
+    Route::post('/suppliers/{id}/payments', [SupplierController::class, 'pay']);
     Route::post('/suppliers', [SupplierController::class, 'store']);
     Route::put('/suppliers/{id}', [SupplierController::class, 'update']);
     Route::delete('/suppliers/{id}', [SupplierController::class, 'destroy']);

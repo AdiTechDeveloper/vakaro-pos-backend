@@ -14,6 +14,9 @@ use App\Models\Supplier;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
+use Illuminate\Validation\ValidationException;
 use Maatwebsite\Excel\Facades\Excel;
 
 class SupplierController extends Controller
@@ -484,7 +487,7 @@ public function index(Request $request)
             ? collect()
             : PurchasePayment::whereIn('purchase_bill_id', $billIds)
                 ->where('status', 'success')
-                ->get(['purchase_bill_id', 'amount', 'payment_date']);
+                ->get(['id', 'purchase_bill_id', 'amount', 'method', 'reference', 'payment_date', 'payment_group', 'remarks', 'created_at']);
 
         $paidByBill = $payments->groupBy('purchase_bill_id')->map(fn ($g) => (float) $g->sum('amount'));
 
@@ -509,6 +512,37 @@ public function index(Request $request)
             $weightedDays += $days * (float) $p->amount;
             $weightedAmount += (float) $p->amount;
         }
+
+        // Totals by payment mode (cash / online / bank)
+        $paidByMethod = ['cash' => 0.0, 'online' => 0.0, 'bank' => 0.0];
+        foreach ($payments->groupBy('method') as $method => $rows) {
+            $paidByMethod[$method] = round((float) $rows->sum('amount'), 2);
+        }
+
+        // Payment history: rows created by one "Pay Now" share a payment_group and show as one entry
+        $billNoById = $bills->pluck('bill_no', 'id');
+        $paymentHistory = $payments
+            ->groupBy(fn ($p) => $p->payment_group ?: 'row-'.$p->id)
+            ->map(function ($rows, $key) use ($billNoById) {
+                $first = $rows->first();
+
+                return [
+                    'id' => (string) $key,
+                    'payment_date' => $first->payment_date ? Carbon::parse($first->payment_date)->toDateString() : null,
+                    'created_at' => $first->created_at ? Carbon::parse($first->created_at)->toDateTimeString() : null,
+                    'total' => round((float) $rows->sum('amount'), 2),
+                    'splits' => $rows->groupBy('method')->map(fn ($g) => round((float) $g->sum('amount'), 2)),
+                    'references' => $rows->pluck('reference')->filter()->unique()->values(),
+                    'bills' => $rows->groupBy('purchase_bill_id')->map(fn ($g, $billId) => [
+                        'bill_no' => $billNoById[$billId] ?? null,
+                        'amount' => round((float) $g->sum('amount'), 2),
+                    ])->values(),
+                    'source' => $first->payment_group ? 'supplier' : 'bill',
+                    'remarks' => $first->remarks,
+                ];
+            })
+            ->sortByDesc(fn ($h) => ($h['payment_date'] ?? '').'|'.($h['created_at'] ?? ''))
+            ->values();
 
         $aging = ['not_due' => 0.0, 'overdue_1_30' => 0.0, 'overdue_31_60' => 0.0, 'overdue_60_plus' => 0.0, 'no_terms' => 0.0];
         $dueSoon = 0.0;
@@ -705,11 +739,13 @@ public function index(Request $request)
                 'first_bill_date' => $bills->isEmpty() ? null : Carbon::parse($bills->last()->bill_date)->toDateString(),
                 'last_bill_date' => $bills->isEmpty() ? null : Carbon::parse($bills->first()->bill_date)->toDateString(),
                 'avg_payment_days' => $weightedAmount > 0 ? round($weightedDays / $weightedAmount, 1) : null,
+                'paid_by_method' => $paidByMethod,
             ],
             'aging' => array_map(fn ($v) => round($v, 2), $aging),
             'products' => $products,
             'bills' => $billRows,
             'monthly' => $monthly,
+            'payments' => $paymentHistory,
         ]);
     }
 
@@ -840,6 +876,185 @@ public function index(Request $request)
             'shared_products' => $shared->count(),
             'suppliers' => $suppliers,
         ]);
+    }
+
+    /**
+     * "Pay Now" from the supplier screen.
+     *
+     * Body: payments[] = [{method: cash|online|bank, amount, reference?}] (several entries = split payment),
+     *       bill_ids[]? (only pay these bills; default = every unpaid bill), payment_date?, remarks?, branch_id?
+     *
+     * The total is applied to the oldest unpaid bills first and saved as normal purchase_payments rows,
+     * so the purchase bill screen, reports and the supplier profile always show the same numbers.
+     */
+    public function pay(Request $request, $id)
+    {
+        $user = Auth::user();
+
+        if (! $user || ! in_array($user->role, ['admin', 'manager'], true)) {
+            return response()->json(['status' => false, 'message' => 'Unauthorized'], 403);
+        }
+
+        $supplier = Supplier::where('store_id', $user->store_id)->where('id', $id)->first();
+
+        if (! $supplier) {
+            return response()->json(['status' => false, 'message' => 'Supplier not found'], 404);
+        }
+
+        $validated = $request->validate([
+            'payments' => 'required|array|min:1|max:6',
+            'payments.*.method' => 'required|string|in:cash,online,bank',
+            'payments.*.amount' => 'required|numeric|min:0.01|max:99999999',
+            'payments.*.reference' => 'nullable|string|max:50',
+            'payment_date' => 'nullable|date|before_or_equal:today',
+            'bill_ids' => 'nullable|array',
+            'bill_ids.*' => 'integer',
+            'remarks' => 'nullable|string|max:255',
+        ]);
+
+        // Same reference rules as the purchase bill screen
+        foreach ($validated['payments'] as $i => $p) {
+            if ($p['method'] === 'cash') {
+                continue;
+            }
+
+            $ref = trim((string) ($p['reference'] ?? ''));
+
+            if (strlen($ref) < 4) {
+                throw ValidationException::withMessages([
+                    "payments.$i.reference" => ['Reference / transaction ID is required for online and bank payments (min 4 characters).'],
+                ]);
+            }
+
+            if (! preg_match('/^[A-Za-z0-9][A-Za-z0-9\/\-_. #]*$/', $ref)) {
+                throw ValidationException::withMessages([
+                    "payments.$i.reference" => ['Reference can contain only letters, numbers and / - _ . #'],
+                ]);
+            }
+        }
+
+        $branchIds = $this->branchScope($user, $request->input('branch_id'));
+        $billIds = array_values(array_unique($validated['bill_ids'] ?? []));
+        $paymentDate = $validated['payment_date'] ?? Carbon::today()->toDateString();
+        $group = (string) Str::uuid();
+
+        return DB::transaction(function () use ($user, $supplier, $validated, $branchIds, $billIds, $paymentDate, $group) {
+            // Lock the bills so two people cannot pay the same bill at the same moment
+            $bills = PurchaseBill::where('store_id', $user->store_id)
+                ->where('supplier_id', $supplier->id)
+                ->when($branchIds !== null, fn ($q) => $q->whereIn('branch_id', $branchIds))
+                ->when(! empty($billIds), fn ($q) => $q->whereIn('id', $billIds))
+                ->orderBy('bill_date')
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get(['id', 'bill_no', 'bill_date', 'total_amount']);
+
+            if (! empty($billIds) && $bills->count() !== count($billIds)) {
+                return response()->json(['status' => false, 'message' => 'Some selected bills were not found for this supplier.'], 422);
+            }
+
+            $ids = $bills->pluck('id');
+
+            $paidByBill = $ids->isEmpty() ? collect() : PurchasePayment::whereIn('purchase_bill_id', $ids)
+                ->where('status', 'success')
+                ->selectRaw('purchase_bill_id, SUM(amount) AS total')
+                ->groupBy('purchase_bill_id')
+                ->pluck('total', 'purchase_bill_id');
+
+            $returnedByBill = $ids->isEmpty() ? collect() : PurchaseReturn::whereIn('purchase_bill_id', $ids)
+                ->where('return_type', 'return')
+                ->selectRaw('purchase_bill_id, SUM(total_amount) AS total')
+                ->groupBy('purchase_bill_id')
+                ->pluck('total', 'purchase_bill_id');
+
+            // Work in paise (integers) so splits never drift by a fraction of a rupee
+            $dueByBill = [];
+            foreach ($bills as $bill) {
+                $due = (int) round(((float) $bill->total_amount - (float) ($returnedByBill[$bill->id] ?? 0) - (float) ($paidByBill[$bill->id] ?? 0)) * 100);
+                if ($due > 0) {
+                    $dueByBill[$bill->id] = $due;
+                }
+            }
+
+            $totalDue = array_sum($dueByBill);
+
+            if ($totalDue <= 0) {
+                return response()->json(['status' => false, 'message' => 'There is no outstanding amount to pay for this supplier.'], 422);
+            }
+
+            $chunks = array_map(fn ($p) => [
+                'method' => $p['method'],
+                'reference' => trim((string) ($p['reference'] ?? '')) ?: null,
+                'left' => (int) round((float) $p['amount'] * 100),
+            ], $validated['payments']);
+
+            $totalPay = array_sum(array_column($chunks, 'left'));
+
+            if ($totalPay > $totalDue) {
+                return response()->json([
+                    'status' => false,
+                    'message' => 'Payment of ₹'.number_format($totalPay / 100, 2).' is more than the outstanding amount of ₹'.number_format($totalDue / 100, 2).'.',
+                ], 422);
+            }
+
+            $remarks = $validated['remarks'] ?? null;
+            $applied = [];
+            $pointer = 0;
+
+            foreach ($bills as $bill) {
+                if ($pointer >= count($chunks)) {
+                    break;
+                }
+
+                $need = $dueByBill[$bill->id] ?? 0;
+                $billApplied = 0;
+
+                while ($need > 0 && $pointer < count($chunks)) {
+                    $take = min($need, $chunks[$pointer]['left']);
+
+                    PurchasePayment::create([
+                        'purchase_bill_id' => $bill->id,
+                        'amount' => $take / 100,
+                        'method' => $chunks[$pointer]['method'],
+                        'reference' => $chunks[$pointer]['reference'],
+                        'payment_date' => $paymentDate,
+                        'status' => 'success',
+                        'updated_by' => $user->id,
+                        'remarks' => $remarks ?: 'Paid from supplier profile',
+                        'payment_group' => $group,
+                    ]);
+
+                    $chunks[$pointer]['left'] -= $take;
+                    $need -= $take;
+                    $billApplied += $take;
+
+                    if ($chunks[$pointer]['left'] <= 0) {
+                        $pointer++;
+                    }
+                }
+
+                if ($billApplied > 0) {
+                    $bill->update(['received' => $need <= 0]);
+
+                    $applied[] = [
+                        'bill_id' => $bill->id,
+                        'bill_no' => $bill->bill_no,
+                        'applied' => $billApplied / 100,
+                        'remaining_due' => $need / 100,
+                    ];
+                }
+            }
+
+            return response()->json([
+                'status' => true,
+                'message' => 'Payment of ₹'.number_format($totalPay / 100, 2).' recorded successfully.',
+                'payment_group' => $group,
+                'total_paid' => $totalPay / 100,
+                'outstanding_before' => $totalDue / 100,
+                'outstanding_after' => ($totalDue - $totalPay) / 100,
+                'applied' => $applied,
+            ], 201);
+        });
     }
 
     public function store(Request $request)
