@@ -1,7 +1,7 @@
 <?php
 
 namespace App\Http\Controllers\Api;
-
+use App\Services\Ledger\LedgerHooks;
 use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\CustomerAdvanceDeposit;
@@ -53,7 +53,7 @@ class CustomerController extends Controller
             'customer.name' => 'required|string|max:255',
             'customer.add1' => 'nullable|string|max:255',
             'customer.add2' => 'nullable|string|max:255',
-            'customer.area' => 'nullable|string|max:255',
+            'customer.area' => 'nullable|string|max:255',   
             'customer.city' => 'nullable|string|max:255',
             'branch_id' => 'nullable|integer',
             'amount' => 'required|numeric|min:1',
@@ -112,6 +112,8 @@ class CustomerController extends Controller
             ]);
 
             DB::commit();
+
+            LedgerHooks::postAdvance($deposit->id);
 
             return response()->json([
                 'status' => true,

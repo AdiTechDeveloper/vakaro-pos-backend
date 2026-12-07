@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers\Api;
 
+use App\Services\Ledger\LedgerHooks;
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
 use App\Models\Customer;
@@ -358,7 +359,7 @@ class SalesBillController extends Controller
         }
 
         // Fast path for retries; the locked check below handles concurrent requests.
-        $existing = SalesBill::where(
+        $existing = SalesBill::where(   
             'store_id',
             $user->store_id
         )->where(
@@ -1043,7 +1044,7 @@ class SalesBillController extends Controller
             $bill->save();
 
             DB::commit();
-
+            LedgerHooks::postSale($bill->id);   // <-- add
             return response()->json([
                 'status' => true,
                 'message' => 'Sales bill created successfully',
