@@ -20,6 +20,7 @@ class SalesReturn extends Model
         'total_refund_amount',
         'total_cogs_recovered',
         'refund_type',
+        'cash_refunded',
         'processed_by',
         'last_idempotency_key_return',
         'notes',

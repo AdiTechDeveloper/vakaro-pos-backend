@@ -57,6 +57,11 @@ class DashboardInsightsController extends Controller
         return response()->json([
             'status' => true,
             'data' => [
+                'scope' => [
+                    'store_id' => $storeId,
+                    'branch_id' => $branchId,
+                    'build' => '2026-12-08-store-scoped-returns',
+                ],
                 'range' => $range,
                 'from' => $from->toDateString(),
                 'to' => $to->toDateString(),
@@ -777,6 +782,11 @@ class DashboardInsightsController extends Controller
         $q->join('products as sp', 'sp.id', '=', "s.{$m['product']}")
             ->where('sp.store_id', $storeId);
 
+        // A deleted product's leftover stock must not count as low stock / expiring
+        if (Schema::hasColumn('products', 'deleted_at')) {
+            $q->whereNull('sp.deleted_at');
+        }
+
         if ($m['branch']) {
             $q->join('branches as sbr', 'sbr.id', '=', "s.{$m['branch']}")
                 ->where('sbr.store_id', $storeId);
@@ -816,12 +826,16 @@ class DashboardInsightsController extends Controller
             ->selectRaw("COALESCE(SUM(sb.$t),0) as total")
             ->first();
 
+        // Every sales return already lowers its own bill's total_amount (SalesReturnController),
+        // so these totals are net of returns and need no extra adjustment.
         $total = (float) $cur->total;
+        $prevTotal = (float) $prev->total;
         $bills = (int) $cur->bills;
 
         return [
             'total' => round($total, 2),
-            'prev_total' => round((float) $prev->total, 2),
+            'prev_total' => round($prevTotal, 2),
+            'returned' => round($this->returnedTotal($storeId, $branchId, $from, $to), 2),
             'bills' => $bills,
             'avg_bill' => $bills ? round($total / $bills, 2) : 0,
         ];
@@ -873,12 +887,16 @@ class DashboardInsightsController extends Controller
                 )
                 ->first();
 
-            $net = (float) $row->net;
-            $profit = (float) $row->profit;
+            // Bill lines are never edited by a return, so take the returned goods off here:
+            // profit given back = returned taxable value - cost of the returned goods.
+            $rev = $this->returnReversal($storeId, $branchId, $from, $to);
+
+            $net = max(0, (float) $row->net - $rev['amount']);
+            $profit = (float) $row->profit - ($rev['taxable'] - $rev['cogs']);
 
             return [
                 'amount' => round($profit, 2),
-                'cogs' => round((float) $row->cogs, 2),
+                'cogs' => round(max(0, (float) $row->cogs - $rev['cogs']), 2),
                 'margin_pct' => $net > 0 ? round($profit / $net * 100, 1) : 0,
                 'after_expenses' => round($profit - ($expenses['total'] ?? 0), 2),
             ];
@@ -930,7 +948,104 @@ class DashboardInsightsController extends Controller
         $cash = (float) ($rows['cash'] ?? 0);
         $online = (float) collect($rows)->except('cash', 'wallet')->sum();
 
+        // Money handed back to customers for returns of these bills
+        $refunds = $this->refundsByMethod($storeId, $branchId, $from, $to);
+        $cash = max(0, $cash - $refunds['cash']);
+        $online = max(0, $online - $refunds['online']);
+
         return ['cash' => round($cash, 2), 'online' => round($online, 2)];
+    }
+
+    /* ------------------------------------------------------------ */
+    /*  Sales returns */
+    /* ------------------------------------------------------------ */
+
+    /**
+     * Returns joined to the ORIGINAL bill, so a return always follows the date and branch of
+     * the sale it undoes (the same rule that already lowers sales_bills.total_amount).
+     */
+    private function returnsQuery(int $storeId, ?int $branchId, Carbon $from, Carbon $to)
+    {
+        if (! Schema::hasTable('sales_returns')) {
+            return null;
+        }
+
+        $q = DB::table('sales_returns as sr')
+            ->join('sales_bills as sb', 'sb.id', '=', 'sr.sales_bill_id')
+            ->where('sb.store_id', $storeId)
+            ->whereDate('sb.created_at', '>=', $from->toDateString())
+            ->whereDate('sb.created_at', '<=', $to->toDateString());
+
+        if ($branchId) {
+            $q->where('sb.branch_id', $branchId);
+        }
+        if (Schema::hasColumn('sales_bills', 'deleted_at')) {
+            $q->whereNull('sb.deleted_at');
+        }
+
+        return $q;
+    }
+
+    /** Everything returned against bills of the period (for the "returned" figure). */
+    private function returnedTotal(int $storeId, ?int $branchId, Carbon $from, Carbon $to): float
+    {
+        $q = $this->returnsQuery($storeId, $branchId, $from, $to);
+
+        return $q ? (float) $q->sum('sr.total_refund_amount') : 0.0;
+    }
+
+    /**
+     * Cash that really went back to customers. New returns store it in sales_returns.cash_refunded.
+     * Older rows (NULL) fall back to the full refund amount (only cash / online refunds are summed).
+     */
+    private function refundExpr(): string
+    {
+        return Schema::hasColumn('sales_returns', 'cash_refunded')
+            ? 'COALESCE(sr.cash_refunded, sr.total_refund_amount)'
+            : 'sr.total_refund_amount';
+    }
+
+    /** ['cash' => x, 'online' => y] refunded for returns of the period's bills. */
+    private function refundsByMethod(int $storeId, ?int $branchId, Carbon $from, Carbon $to): array
+    {
+        $q = $this->returnsQuery($storeId, $branchId, $from, $to);
+        if (! $q) {
+            return ['cash' => 0.0, 'online' => 0.0];
+        }
+
+        $expr = $this->refundExpr();
+        $rows = $q->whereIn('sr.refund_type', ['cash', 'online'])
+            ->groupBy('sr.refund_type')
+            ->selectRaw("sr.refund_type as t, COALESCE(SUM($expr),0) as total")
+            ->pluck('total', 't');
+
+        return [
+            'cash' => (float) ($rows['cash'] ?? 0),
+            'online' => (float) ($rows['online'] ?? 0),
+        ];
+    }
+
+    /** Value / cost / taxable value of goods returned against the period's bills. */
+    private function returnReversal(int $storeId, ?int $branchId, Carbon $from, Carbon $to): array
+    {
+        $none = ['taxable' => 0.0, 'cogs' => 0.0, 'amount' => 0.0];
+
+        $q = $this->returnsQuery($storeId, $branchId, $from, $to);
+        if (! $q || ! Schema::hasTable('sales_return_lines')) {
+            return $none;
+        }
+
+        $row = $q->join('sales_return_lines as rl', 'rl.sales_return_id', '=', 'sr.id')
+            ->selectRaw('COALESCE(SUM(rl.taxable_amount),0) as taxable,
+                         COALESCE(SUM(rl.cogs_recovered),0) as cogs,
+                         COALESCE(SUM(rl.amount),0) as amount')
+            ->first();
+
+        return [
+            'taxable' => (float) $row->taxable,
+            'cogs' => (float) $row->cogs,
+            'amount' => (float) $row->amount,
+        ];
     }
 
     /** Last 30 din ki daily sales */
@@ -1262,35 +1377,6 @@ class DashboardInsightsController extends Controller
 
         $this->scopeStore($base, $sm, $storeId);
         $this->onlyLive($base, $sm);
-        // TEMP DEBUG (verify karke hata dena): har store ke expired batches DB mein kitne hain
-        // aur is user ke liye kitne count hue. storage/logs/laravel.log mein dekho.
-        try {
-            $dbgToday = Carbon::today()->toDateString();
-            $dbgAll = DB::table("{$sm['table']} as s")
-                ->join('products as dp', 'dp.id', '=', "s.{$sm['product']}")
-                ->whereRaw($this->availExpr($sm) . ' > 0')
-                ->whereNotNull($e)
-                ->whereDate($e, '<', $dbgToday);
-            $this->onlyLive($dbgAll, $sm);
-            $dbgByProductStore = (clone $dbgAll)->groupBy('dp.store_id')
-                ->selectRaw('dp.store_id as sid, COUNT(*) as c')->pluck('c', 'sid');
-            $dbgByBranch = $sm['branch']
-                ? (clone $dbgAll)->join('branches as db', 'db.id', '=', "s.{$sm['branch']}")
-                    ->groupBy('db.store_id')
-                    ->selectRaw('db.store_id as sid, COUNT(*) as c')->pluck('c', 'sid')
-                : null;
-            \Log::info('Expiry Scope Debug', [
-                'user_id' => auth()->id(),
-                'user_store_id' => $storeId,
-                'branch_filter' => $branchId,
-                'stock_table' => $sm['table'],
-                'expired_rows_by_PRODUCT_store(all stores)' => $dbgByProductStore,
-                'expired_rows_by_BRANCH_store(all stores)' => $dbgByBranch,
-                'expired_rows_counted_for_this_user' => (clone $base)->whereDate($e, '<', $dbgToday)->count(),
-            ]);
-        } catch (\Throwable $ex) {
-            \Log::warning('Expiry Scope Debug failed: ' . $ex->getMessage());
-        }
         if ($branchId && $sm['branch']) {
             $base->where("s.{$sm['branch']}", $branchId);
         }

@@ -409,6 +409,17 @@ class SalesReturnController extends Controller
                 $originalBill->decrement('total_cogs', $returnTotalCogs);
             }
 
+            // Cash / online money that really went back to the customer. Dues that were cancelled and
+            // wallet / credit-note refunds are not money out of the till, so they are stored as 0.
+            // This is what the dashboard subtracts from cash in hand, bank and the payment split.
+            if (\Illuminate\Support\Facades\Schema::hasColumn('sales_returns', 'cash_refunded')) {
+                $salesReturn->update([
+                    'cash_refunded' => in_array($request->refund_type, ['cash', 'online'], true)
+                        ? $walletCreditAmount
+                        : 0,
+                ]);
+            }
+
             // Store credit goes into the customer's wallet (customers.opening_balance), the same balance billing uses.
             $walletCredited = 0;
 

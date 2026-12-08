@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
 
 class DashboardMoneyController extends Controller
 {
@@ -73,13 +74,18 @@ class DashboardMoneyController extends Controller
             ->selectRaw('LOWER(payment_mode) as method, SUM(amount) as total')
             ->pluck('total', 'method');
 
+        // ---- Money OUT: refunds paid back to customers for sales returns ----
+        $refundByMethod = $this->refunds($user->store_id, $branchId);
+
         $sum = fn($rows, array $keys) => (float) collect($keys)
             ->sum(fn($k) => (float) ($rows[$k] ?? 0));
 
         $cashIn  = $sum($salesByMethod, self::CASH_METHODS) + $sum($depositByMethod, self::CASH_METHODS);
         $bankIn  = $sum($salesByMethod, self::BANK_METHODS) + $sum($depositByMethod, self::BANK_METHODS);
-        $cashOut = $sum($paidByMethod, self::CASH_METHODS) + $sum($expenseByMethod, self::CASH_METHODS);
-        $bankOut = $sum($paidByMethod, self::BANK_METHODS) + $sum($expenseByMethod, self::BANK_METHODS);
+        $cashOut = $sum($paidByMethod, self::CASH_METHODS) + $sum($expenseByMethod, self::CASH_METHODS)
+            + (float) $refundByMethod['cash'];
+        $bankOut = $sum($paidByMethod, self::BANK_METHODS) + $sum($expenseByMethod, self::BANK_METHODS)
+            + (float) $refundByMethod['online'];
         // ---- Customer dues ----
         $custDue = DB::table('sales_bills')
             ->where('store_id', $user->store_id)
@@ -110,19 +116,47 @@ class DashboardMoneyController extends Controller
                 'bank_balance' => round($bankIn - $bankOut, 2),
                 'customer_dues' => round((float) $custDue->sum('due_amount'), 2),
                 'supplier_dues' => round($supplierDue, 2),
-                // Temporary, for checking the numbers. Remove after verifying.
-                'debug' => [
-                    'cash_in' => round($cashIn, 2),
-                    'cash_out' => round($cashOut, 2),
-                    'bank_in' => round($bankIn, 2),
-                    'bank_out' => round($bankOut, 2),
-                    'sales_by_method' => $salesByMethod,
-                    'deposit_by_method' => $depositByMethod,
-                    'paid_by_method' => $paidByMethod,
-                    'expense_by_method' => $expenseByMethod,
+                'refunds' => [
+                    'cash' => round((float) $refundByMethod['cash'], 2),
+                    'online' => round((float) $refundByMethod['online'], 2),
                 ],
             ],
         ]);
+    }
+
+    /**
+     * Refunds actually paid out for sales returns. The money leaves from the branch that processed
+     * the return. New rows carry sales_returns.cash_refunded; older rows (NULL) fall back to the
+     * full refund amount.
+     */
+    private function refunds(int $storeId, ?int $branchId): array
+    {
+        $none = ['cash' => 0.0, 'online' => 0.0];
+
+        if (!Schema::hasTable('sales_returns')) {
+            return $none;
+        }
+
+        $expr = Schema::hasColumn('sales_returns', 'cash_refunded')
+            ? 'COALESCE(sr.cash_refunded, sr.total_refund_amount)'
+            : 'sr.total_refund_amount';
+
+        $q = DB::table('sales_returns as sr')
+            ->where('sr.store_id', $storeId)
+            ->whereIn('sr.refund_type', ['cash', 'online']);
+
+        if ($branchId) {
+            $q->where('sr.branch_id', $branchId);
+        }
+
+        $rows = $q->groupBy('sr.refund_type')
+            ->selectRaw("sr.refund_type as t, COALESCE(SUM($expr),0) as total")
+            ->pluck('total', 't');
+
+        return [
+            'cash' => (float) ($rows['cash'] ?? 0),
+            'online' => (float) ($rows['online'] ?? 0),
+        ];
     }
 
     private function resolveBranch($user, int $requested): ?int
