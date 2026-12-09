@@ -34,6 +34,7 @@ return Application::configure(basePath: dirname(__DIR__))
         App\Console\Commands\DeleteExpiredTokens::class,
         App\Console\Commands\GenerateStockExpiryAlerts::class,
         App\Console\Commands\GenerateAiInsights::class,
+        App\Console\Commands\SendDailySalesReports::class,
     ])
     ->withSchedule(function (\Illuminate\Console\Scheduling\Schedule $schedule) {
         $schedule->command('tokens:cleanup')->daily();

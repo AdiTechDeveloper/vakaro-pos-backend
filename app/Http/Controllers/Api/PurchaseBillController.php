@@ -672,6 +672,14 @@ class PurchaseBillController extends Controller
 
     public function update(Request $request, int $id)
     {
+        // Only the store admin can edit a purchase bill. Managers can view and create bills, not change them.
+        if (Auth::user()?->role !== 'admin') {
+            return response()->json([
+                'status' => false,
+                'message' => 'Only the admin can edit purchase bills.',
+            ], 403);
+        }
+
         $isPharmacy = $this->isPharmacyStore(Auth::user()->store_id);
 
         $request->validate([

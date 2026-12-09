@@ -117,7 +117,7 @@ class ProductController extends Controller
     }
 
     // GET /api/products  (POS list: ?page=&per_page=&search=&category_id=&brand_id=&branch_id=&show_out_of_stock=1)
-    public function index(Request $request)
+  public function index(Request $request)
     {
         $user = Auth::user();
         $storeId = $user->store_id;
@@ -139,7 +139,6 @@ class ProductController extends Controller
         }
 
         $showOutOfStock = $request->boolean('show_out_of_stock', false);
-        $perPage = min(max((int) $request->input('per_page', 60), 1), 200);
         $today = now()->toDateString();
 
         // Bikne layak stock row (khatam nahi, expire nahi) -- ek hi jagah define
@@ -174,7 +173,7 @@ class ProductController extends Controller
                 });
             })
             ->with(['store', 'brand', 'category', 'gstRate'])
-            // sirf is page ke products ki, sirf bikne layak inventories
+            // Sirf bikne layak inventories
             ->with(['inventories' => function ($q) use ($sellable) {
                 $q->where($sellable)
                     ->orderByRaw('expiry_date IS NULL, expiry_date ASC')
@@ -202,10 +201,10 @@ class ProductController extends Controller
             $query->orderBy('products.name');
         }
 
-        $page = $query->paginate($perPage);
+        $products = $query->get();
 
-        // last purchase bill: sirf is page ke products ke liye, ek hi query
-        $ids = collect($page->items())->pluck('id');
+        // last purchase bill: saare matched products ke liye, ek hi query
+        $ids = $products->pluck('id');
         $lastBills = $ids->isEmpty() ? collect() : Inventory::query()
             ->join('purchase_bills', 'purchase_bills.id', '=', 'inventories.purchase_bill_id')
             ->whereIn('inventories.product_id', $ids)
@@ -215,7 +214,7 @@ class ProductController extends Controller
             ->unique('product_id')
             ->pluck('inward_no', 'product_id');
 
-        $page->getCollection()->transform(function ($product) use ($lastBills) {
+        $products->transform(function ($product) use ($lastBills) {
             // same batch + same selling price + same expiry = ek POS option
             $batches = $product->inventories->groupBy(
                 fn ($inv) => $inv->batch_no.'|'
@@ -285,13 +284,7 @@ class ProductController extends Controller
 
         return response()->json([
             'status' => true,
-            'products' => $page->items(),
-            'meta' => [
-                'page' => $page->currentPage(),
-                'per_page' => $page->perPage(),
-                'total' => $page->total(),
-                'last_page' => $page->lastPage(),
-            ],
+            'products' => $products,
         ], 200);
     }
 public function matchProductsForPurchase(Request $request)

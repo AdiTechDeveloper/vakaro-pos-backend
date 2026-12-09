@@ -34,6 +34,7 @@ use App\Http\Controllers\Api\StockAlertController;
 use App\Http\Controllers\Api\StockExpiryController;
 use App\Http\Controllers\Api\StoreController;
 use App\Http\Controllers\Api\SupplierController;
+use App\Http\Controllers\Api\DailyReportController;
 use App\Http\Controllers\CustomerPortalController;
 use App\Http\Controllers\ExpenseCategoryController;
 use App\Http\Controllers\ExpenseController;
@@ -161,6 +162,21 @@ Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.res
 });
 
 // supplier routes
+// Daily WhatsApp sales report settings (store admin only)
+Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.response', 'check.admin', 'feature:daily_report'])
+    ->prefix('daily-report')
+    ->group(function () {
+        Route::get('/', [DailyReportController::class, 'show']);
+        Route::put('/settings', [DailyReportController::class, 'update']);
+        Route::post('/recipients', [DailyReportController::class, 'storeRecipient']);
+        Route::put('/recipients/{id}', [DailyReportController::class, 'updateRecipient']);
+        Route::delete('/recipients/{id}', [DailyReportController::class, 'destroyRecipient']);
+        Route::get('/preview', [DailyReportController::class, 'preview']);
+        Route::post('/send-now', [DailyReportController::class, 'sendNow']);
+        Route::get('/logs', [DailyReportController::class, 'logs']);
+        Route::post('/logs/{id}/retry', [DailyReportController::class, 'retry']);
+    });
+
 Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.response', 'feature:suppliers'])->group(function () {
     Route::get('/suppliers/import-template', [SupplierController::class, 'downloadImportTemplate']);
     Route::post('/suppliers/import', [SupplierController::class, 'importExcel']);
