@@ -69,10 +69,37 @@ jobs:
           for v in SSH_HOST SSH_PORT SSH_USER DEPLOY_PATH SSH_PRIVATE_KEY; do
             if [ -z "${!v}" ]; then echo "ERROR: secret $v set nahi hai."; exit 1; fi
           done
+          # Secret copy-paste mein aaye space / nayi line hata do
+          SSH_HOST=$(printf '%s' "$SSH_HOST" | tr -d '[:space:]')
+          SSH_PORT=$(printf '%s' "$SSH_PORT" | tr -d '[:space:]')
+          SSH_USER=$(printf '%s' "$SSH_USER" | tr -d '[:space:]')
+          case "$SSH_PORT" in (*[!0-9]*|'') echo "ERROR: SSH_PORT sirf number hona chahiye (jaise 65002)."; exit 1;; esac
+
           mkdir -p ~/.ssh && chmod 700 ~/.ssh
           printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
           chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+          # Server ki pehchaan (host key) lo. Hostinger kabhi-kabhi kuch GitHub IPs ko thodi der rok deta hai,
+          # isliye 5 baar try, har baar zyada ruk kar (kul ~2.5 minute)
+          for i in 1 2 3 4 5; do
+            ssh-keyscan -T 20 -p "$SSH_PORT" -H "$SSH_HOST" > /tmp/hostkeys 2>/tmp/keyscan.err || true
+            if [ -s /tmp/hostkeys ]; then break; fi
+            if [ "$i" -lt 5 ]; then
+              echo "Server ne jawab nahi diya (try $i/5), $((i * 10)) second baad dobara..."; sleep $((i * 10))
+            fi
+          done
+          if [ ! -s /tmp/hostkeys ]; then
+            RUNNER_IP=$(curl -s -m 10 https://api.ipify.org || echo "pata nahi")
+            if timeout 10 bash -c "exec 3<>/dev/tcp/$SSH_HOST/$SSH_PORT" 2>/dev/null; then PORT_STATE="port khula hai par SSH ne jawab nahi diya"; else PORT_STATE="port tak connection hi nahi bana (block / band)"; fi
+            echo "ERROR: Hostinger SSH ne jawab nahi diya. Server par kuch upload nahi hua (site jaisi thi waisi hai)."
+            echo "  GitHub machine ka IP : $RUNNER_IP"
+            echo "  Haal                 : $PORT_STATE"
+            echo "  Pehle 'Re-run all jobs' karo (naya run naye IP se chalta hai)."
+            echo "  Baar-baar ho to Hostinger support ko upar wala IP bhejo: SSH (port $SSH_PORT) par ye IP block to nahi?"
+            cat /tmp/keyscan.err
+            exit 1
+          fi
+          cat /tmp/hostkeys >> ~/.ssh/known_hosts
           {
             echo "Host hostinger"
             echo "  HostName $SSH_HOST"
