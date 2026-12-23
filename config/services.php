@@ -70,5 +70,7 @@ return [
         ],
     ],
 
-
+    'approval_otp' => [
+        'admin_phone' => env('APPROVAL_OTP_ADMIN_PHONE'),
+    ],
 ];

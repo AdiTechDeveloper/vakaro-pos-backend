@@ -19,6 +19,7 @@ class Store extends Model
         'gstin',
         'tagline',
         'logo',
+                'otp_phone',
 
         // Pharmacy columns
         'drug_licence_no',

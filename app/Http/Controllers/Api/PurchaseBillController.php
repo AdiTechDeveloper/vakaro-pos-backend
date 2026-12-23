@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\ApprovalOtpService;
 use App\Models\Branch;
 use App\Models\GstRate;
 use App\Models\Inventory;
@@ -672,15 +673,17 @@ class PurchaseBillController extends Controller
 
     public function update(Request $request, int $id)
     {
-        // Only the store admin can edit a purchase bill. Managers can view and create bills, not change them.
-        if (Auth::user()?->role !== 'admin') {
+        // Admin aur manager dono bill edit kar sakte hain. Manager ke liye admin ke number par OTP lagta hai.
+        $user = Auth::user();
+
+        if (! in_array($user?->role, ['admin', 'manager'], true)) {
             return response()->json([
                 'status' => false,
-                'message' => 'Only the admin can edit purchase bills.',
+                'message' => 'Unauthorized',
             ], 403);
         }
 
-        $isPharmacy = $this->isPharmacyStore(Auth::user()->store_id);
+        $isPharmacy = $this->isPharmacyStore($user->store_id);
 
         $request->validate([
             'supplier_id' => 'required|integer',
@@ -717,9 +720,35 @@ class PurchaseBillController extends Controller
             'payments.*.payment_date' => 'nullable|date',
         ], $this->lineMessages());
 
+        // OTP bhejne se pehle store / branch check, taaki manager dusre store ke bill par OTP trigger na kar sake.
+        $billForAuth = PurchaseBill::findOrFail($id);
+
+        if ($billForAuth->store_id != $user->store_id) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Unauthorized - You can update purchase bills of your own store only',
+            ], 403);
+        }
+
+        if ($user->role === 'manager' && ! $user->branches()->whereKey($billForAuth->branch_id)->exists()) {
+            return response()->json([
+                'status' => false,
+                'message' => 'Unauthorized - Manager can update purchase bills of their assigned branch only',
+            ], 403);
+        }
+
+        // Manager: update se pehle admin ke number par OTP jata hai.
+        $otpService = app(ApprovalOtpService::class);
+        $gate = $otpService->gate($user, 'purchase_bill_update', $id, $request->input('otp'));
+
+        if (! $gate['pass']) {
+            return response()->json($gate['body'], $gate['status']);
+        }
+
         DB::beginTransaction();
 
         try {
+            $otpService->consume($gate['row']);
             $bill = PurchaseBill::with('lines.inventory')->findOrFail($id);
 
             if (PurchaseReturn::where('purchase_bill_id', $bill->id)->exists()) {
@@ -727,7 +756,6 @@ class PurchaseBillController extends Controller
             }
 
             $branchId = $bill->branch_id;
-            $user = Auth::user();
             $supplier = Supplier::where('store_id', $user->store_id)->find($request->supplier_id);
             $branch = Branch::where('store_id', $user->store_id)->find($branchId);
 
@@ -743,41 +771,6 @@ class PurchaseBillController extends Controller
                 ? Store::findOrFail($user->store_id)->state
                 : $branch->state;
             $isIntra = $originState === $supplier->state;
-
-            if ($user->role === 'admin' && $bill->store_id != $user->store_id) {
-                DB::rollBack();
-
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Unauthorized - Admin can only update purchase bills of their own store',
-                ], 403);
-            }
-
-            if ($user->role === 'manager') {
-                if ($bill->store_id != $user->store_id) {
-                    DB::rollBack();
-
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Unauthorized - Manager can update only their store purchase bills',
-                    ], 403);
-                }
-
-                if (! $user->branches()->whereKey($branchId)->exists()) {
-                    DB::rollBack();
-
-                    return response()->json([
-                        'status' => false,
-                        'message' => 'Unauthorized - Manager can update purchase bills of their assigned branch only',
-                    ], 403);
-                }
-            }
-
-            if (! in_array($user->role, ['admin', 'manager'], true)) {
-                DB::rollBack();
-
-                return response()->json(['status' => false, 'message' => 'Unauthorized'], 403);
-            }
 
             $oldInventory = Inventory::where('purchase_bill_id', $bill->id)
                 ->get();
@@ -1066,25 +1059,6 @@ class PurchaseBillController extends Controller
                 $processedProducts[] = $product->id;
             }
 
-            // $staleIds = array_values(array_diff($oldInventoryIds, $keptInventoryIds));
-            // if (! empty($staleIds)) {
-            //     $staleRows = Inventory::whereIn('id', $staleIds)->lockForUpdate()->get();
-
-            //     foreach ($staleRows as $stale) {
-            //         $used = (float) $stale->sold_qty + (float) ($stale->expired_qty ?? 0);
-            //         if ($used > 0) {
-            //             $staleName = Product::where('id', $stale->product_id)->value('name') ?? "Product #{$stale->product_id}";
-
-            //             throw new \Exception(
-            //                 "Cannot remove/change batch {$stale->batch_no} of {$staleName}: {$used} unit(s) already sold/written off."
-            //             );
-            //         }
-
-            //         $processedProducts[] = $stale->product_id;
-            //         $stale->delete();
-            //     }
-            // }
-
             $staleIds = array_values(array_diff($oldInventoryIds, $keptInventoryIds));
 
             if (! empty($staleIds)) {
@@ -1247,98 +1221,98 @@ class PurchaseBillController extends Controller
         }
     }
 
-   
-public function supplierRanking(Request $request)
-{
-    $query = PurchaseBill::query()
-        ->select(
-            'supplier_id',
-            'store_id',
-            DB::raw('SUM(total_amount) as total_amount'),
-            DB::raw('SUM(total_tax) as total_tax'),
-            DB::raw('COUNT(*) as bill_count')
-        )
-        ->groupBy('supplier_id', 'store_id');
 
-    if ($request->filled('date_from') && $request->filled('date_to')) {
-        $query->whereBetween('bill_date', [
-            $request->date_from,
-            $request->date_to
+    public function supplierRanking(Request $request)
+    {
+        $query = PurchaseBill::query()
+            ->select(
+                'supplier_id',
+                'store_id',
+                DB::raw('SUM(total_amount) as total_amount'),
+                DB::raw('SUM(total_tax) as total_tax'),
+                DB::raw('COUNT(*) as bill_count')
+            )
+            ->groupBy('supplier_id', 'store_id');
+
+        if ($request->filled('date_from') && $request->filled('date_to')) {
+            $query->whereBetween('bill_date', [
+                $request->date_from,
+                $request->date_to
+            ]);
+        }
+
+        if ($request->filled('branch_id')) {
+            $query->where('branch_id', $request->branch_id);
+        }
+
+        if ($request->filled('store_id')) {
+            $query->where('store_id', $request->store_id);
+        }
+
+        $rows = $query->get();
+
+        $grandTotal = $rows->sum('total_amount');
+
+        $supplierIds = $rows->pluck('supplier_id')->unique();
+
+        $suppliers = Supplier::whereIn('id', $supplierIds)
+            ->pluck('name', 'id');
+
+        $result = $rows->map(function ($row) use ($suppliers, $grandTotal) {
+
+            $billIds = PurchaseBill::where('supplier_id', $row->supplier_id)
+                ->where('store_id', $row->store_id)
+                ->when(request()->filled('date_from') && request()->filled('date_to'), function ($q) {
+                    $q->whereBetween('bill_date', [
+                        request('date_from'),
+                        request('date_to')
+                    ]);
+                })
+                ->when(request()->filled('branch_id'), function ($q) {
+                    $q->where('branch_id', request('branch_id'));
+                })
+                ->pluck('id');
+
+            $totalPaid = PurchasePayment::whereIn('purchase_bill_id', $billIds)
+                ->where('status', 'success')
+                ->sum('amount');
+
+            $totalReturned = PurchaseReturn::whereIn('purchase_bill_id', $billIds)
+                ->where('return_type', 'return')
+                ->sum('total_amount');
+
+            $totalAmount = (float) $row->total_amount;
+            $totalPaid = (float) $totalPaid;
+            $totalReturned = (float) $totalReturned;
+
+            $outstandingDue = max(
+                0,
+                $totalAmount - $totalReturned - $totalPaid
+            );
+
+            return [
+                'supplier_id' => $row->supplier_id,
+                'supplier_name' => $suppliers[$row->supplier_id] ?? 'Unknown Supplier',
+                'total_amount' => round($totalAmount, 2),
+                'total_tax' => (float) $row->total_tax,
+                'total_paid' => round($totalPaid, 2),
+                'total_returned' => round($totalReturned, 2),
+                'outstanding_due' => round($outstandingDue, 2),
+                'bill_count' => (int) $row->bill_count,
+                'share_pct' => $grandTotal > 0
+                    ? round(($totalAmount / $grandTotal) * 100, 1)
+                    : 0,
+            ];
+        });
+
+        // Highest outstanding due first
+        $result = $result->sortByDesc('outstanding_due')->values();
+
+        return response()->json([
+            'suppliers' => $result,
+            'grand_total' => (float) $grandTotal,
         ]);
     }
-
-    if ($request->filled('branch_id')) {
-        $query->where('branch_id', $request->branch_id);
-    }
-
-    if ($request->filled('store_id')) {
-        $query->where('store_id', $request->store_id);
-    }
-
-    $rows = $query->get();
-
-    $grandTotal = $rows->sum('total_amount');
-
-    $supplierIds = $rows->pluck('supplier_id')->unique();
-
-    $suppliers = Supplier::whereIn('id', $supplierIds)
-        ->pluck('name', 'id');
-
-    $result = $rows->map(function ($row) use ($suppliers, $grandTotal) {
-
-        $billIds = PurchaseBill::where('supplier_id', $row->supplier_id)
-            ->where('store_id', $row->store_id)
-            ->when(request()->filled('date_from') && request()->filled('date_to'), function ($q) {
-                $q->whereBetween('bill_date', [
-                    request('date_from'),
-                    request('date_to')
-                ]);
-            })
-            ->when(request()->filled('branch_id'), function ($q) {
-                $q->where('branch_id', request('branch_id'));
-            })
-            ->pluck('id');
-
-        $totalPaid = PurchasePayment::whereIn('purchase_bill_id', $billIds)
-            ->where('status', 'success')
-            ->sum('amount');
-
-        $totalReturned = PurchaseReturn::whereIn('purchase_bill_id', $billIds)
-            ->where('return_type', 'return')
-            ->sum('total_amount');
-
-        $totalAmount = (float) $row->total_amount;
-        $totalPaid = (float) $totalPaid;
-        $totalReturned = (float) $totalReturned;
-
-        $outstandingDue = max(
-            0,
-            $totalAmount - $totalReturned - $totalPaid
-        );
-
-        return [
-            'supplier_id' => $row->supplier_id,
-            'supplier_name' => $suppliers[$row->supplier_id] ?? 'Unknown Supplier',
-            'total_amount' => round($totalAmount, 2),
-            'total_tax' => (float) $row->total_tax,
-            'total_paid' => round($totalPaid, 2),
-            'total_returned' => round($totalReturned, 2),
-            'outstanding_due' => round($outstandingDue, 2),
-            'bill_count' => (int) $row->bill_count,
-            'share_pct' => $grandTotal > 0
-                ? round(($totalAmount / $grandTotal) * 100, 1)
-                : 0,
-        ];
-    });
-
-    // Highest outstanding due first
-    $result = $result->sortByDesc('outstanding_due')->values();
-
-    return response()->json([
-        'suppliers' => $result,
-        'grand_total' => (float) $grandTotal,
-    ]);
-}
 
 
     public function supplierDetail(Request $request, $supplier)

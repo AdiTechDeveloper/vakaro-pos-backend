@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\Branch;
+use App\Services\ApprovalOtpService;
 use App\Models\Customer;
 use App\Models\CustomerWalletTransaction;
 use App\Models\Inventory;
@@ -212,10 +213,16 @@ class SalesReturnController extends Controller
                 'message' => 'You are not allowed to process returns for another branch.',
             ], 403);
         }
+        // Manager: admin ke number par OTP jata hai, OTP sahi hone par hi return hoga.
+        $otpService = app(ApprovalOtpService::class);
+        $gate = $otpService->gate($user, 'sales_return', (int) $billCheck->id, $request->input('otp'));
 
+        if (! $gate['pass']) {
+            return response()->json($gate['body'], $gate['status']);
+        }
         try {
             DB::beginTransaction();
-
+            $otpService->consume($gate['row']);
             $originalBill = SalesBill::where('id', $billCheck->id)
                 ->where('store_id', $user->store_id)
                 ->lockForUpdate()

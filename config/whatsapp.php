@@ -32,14 +32,26 @@ return [
     ],
 
     'http' => [
-        // Full URL of the "send message" endpoint of your provider
+        // Full URL of the "send message" endpoint of your provider.
+        // {phone_id} and {waba_id} in the URL are replaced with the values below.
+        // Smartping / Pinbot (The Adi Tech): https://partnersv1.pinbot.ai/v3/{phone_id}/messages
+        // Left empty on purpose: while it is empty nothing is sent for real.
         'url' => env('WHATSAPP_API_URL'),
 
-        'token' => env('WHATSAPP_API_TOKEN'),
+        // Base of the provider's API. Used only by `php artisan whatsapp:test`
+        // (--check, --templates, and as the test URL when WHATSAPP_API_URL is empty).
+        'base_url' => env('WHATSAPP_API_BASE', 'https://partnersv1.pinbot.ai/v3'),
 
+        // WHATSAPP_API_KEY (provider panel -> Manage API Keys). WHATSAPP_API_TOKEN still works.
+        'token' => env('WHATSAPP_API_TOKEN', env('WHATSAPP_API_KEY')),
+
+        'phone_id' => env('WHATSAPP_PHONE_ID'),
+        'waba_id' => env('WHATSAPP_WABA_ID'),
+
+        // header -> "<auth_header>: <token>"  (Smartping / Pinbot: "apikey: xxxx")
         // bearer -> "Authorization: Bearer <token>"
-        // header -> "<auth_header>: <token>"  (for providers that use e.g. "apikey: xxxx")
-        'auth_style' => env('WHATSAPP_AUTH_STYLE', 'bearer'),
+        // query  -> "?<auth_header>=<token>" added to the URL
+        'auth_style' => env('WHATSAPP_AUTH_STYLE', 'header'),
         'auth_header' => env('WHATSAPP_AUTH_HEADER', 'apikey'),
 
         'timeout' => (int) env('WHATSAPP_TIMEOUT', 15),

@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\AIController;
+use App\Http\Controllers\Api\ApprovalOtpController;
 use App\Http\Controllers\Api\AiConversationController;
 use App\Http\Controllers\Api\AiInsightController;
 use App\Http\Controllers\Api\AiReportDownloadController;
@@ -230,6 +231,11 @@ Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.res
     '/products/match-for-purchase',
     [ProductController::class, 'matchProductsForPurchase']
 );
+});
+Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.response'])->group(function () {
+    Route::post('/approval-otp/resend', [ApprovalOtpController::class, 'resend']);
+    Route::get('/approval-otp/admin-phone', [ApprovalOtpController::class, 'adminPhone']);
+    Route::post('/approval-otp/admin-phone', [ApprovalOtpController::class, 'setAdminPhone']);
 });
 
 // Purchasebill routes

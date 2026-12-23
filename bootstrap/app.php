@@ -35,6 +35,7 @@ return Application::configure(basePath: dirname(__DIR__))
         App\Console\Commands\GenerateStockExpiryAlerts::class,
         App\Console\Commands\GenerateAiInsights::class,
         App\Console\Commands\SendDailySalesReports::class,
+        App\Console\Commands\WhatsAppTest::class,
     ])
     ->withSchedule(function (\Illuminate\Console\Scheduling\Schedule $schedule) {
         $schedule->command('tokens:cleanup')->daily();
