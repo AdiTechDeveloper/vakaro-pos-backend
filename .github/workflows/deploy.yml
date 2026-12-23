@@ -126,6 +126,10 @@ jobs:
         run: |
           ssh hostinger "set -e
             cd '$DEPLOY_PATH'
+            # Purane package/config cache hatao: inme wo packages ho sakte hain jo naye vendor mein nahi
+            # (jaise dev wala laravel/pail), aur tab artisan start hi nahi hota. Laravel inhe khud dobara banata hai.
+            rm -f bootstrap/cache/packages.php bootstrap/cache/services.php bootstrap/cache/config.php
+            $PHP_BIN artisan package:discover
             $PHP_BIN artisan migrate --force
             $PHP_BIN artisan optimize:clear
             $PHP_BIN artisan optimize
