@@ -1,0 +1,136 @@
+# Backend auto deploy: main branch par push hote hi Hostinger par naya code.
+#
+# GitHub repo -> Settings -> Secrets and variables -> Actions mein ye secrets chahiye:
+#   SSH_HOST         Hostinger hPanel -> Advanced -> SSH Access mein "IP"
+#   SSH_PORT         wahi page, aksar 65002
+#   SSH_USER         wahi page, jaise u123456789
+#   SSH_PRIVATE_KEY  deploy ke liye banayi SSH key ka private hissa (public hissa hPanel mein add hota hai)
+#   DEPLOY_PATH      server par Laravel ka folder, jaha "artisan" aur ".env" file hai
+#                    vakaro: /home/u179553722/domains/vakaro.in/public_html/api
+# Variables tab:
+#   AUTO_DEPLOY      true = har push par deploy. Jab tak set nahi, sirf Actions tab se manual run.
+#   PHP_BIN          (optional) agar server par "php" 8.2 se purana ho, jaise /opt/alt/php82/usr/bin/php
+#
+# Pehli baar: Actions -> Deploy backend -> Run workflow (dry run ON) -> list check karo.
+#
+# Server ki ye cheezein deploy kabhi nahi chhedta: .env, storage/, public/storage,
+# bootstrap/cache, .htaccess files. Sirf code folders (app, config, routes ...) aur vendor
+# update hote hain.
+
+name: Deploy backend
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Sirf dekho kya badlega (server par kuch nahi badlega)"
+        type: boolean
+        default: true
+
+concurrency:
+  group: backend-deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    # Push par tabhi chalta hai jab repo variable AUTO_DEPLOY = true ho. Actions tab se manual run hamesha.
+    if: github.event_name == 'workflow_dispatch' || vars.AUTO_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run && 'true' || 'false' }}
+      SSH_HOST: ${{ secrets.SSH_HOST }}
+      SSH_PORT: ${{ secrets.SSH_PORT }}
+      SSH_USER: ${{ secrets.SSH_USER }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+      PHP_BIN: ${{ vars.PHP_BIN || 'php' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.2'
+          tools: composer:v2
+          coverage: none
+
+      - name: Install PHP packages (production only)
+        run: composer install --no-dev --prefer-dist --optimize-autoloader --no-interaction --no-progress
+
+      - name: PHP syntax check
+        run: find app bootstrap config database routes -name '*.php' -print0 | xargs -0 -n1 -P4 php -l > /dev/null
+
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          for v in SSH_HOST SSH_PORT SSH_USER DEPLOY_PATH SSH_PRIVATE_KEY; do
+            if [ -z "${!v}" ]; then echo "ERROR: secret $v set nahi hai."; exit 1; fi
+          done
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
+          chmod 600 ~/.ssh/id_deploy
+          ssh-keyscan -p "$SSH_PORT" -H "$SSH_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+          {
+            echo "Host hostinger"
+            echo "  HostName $SSH_HOST"
+            echo "  Port $SSH_PORT"
+            echo "  User $SSH_USER"
+            echo "  IdentityFile ~/.ssh/id_deploy"
+            echo "  IdentitiesOnly yes"
+          } >> ~/.ssh/config
+
+      # Galat folder par upload na ho: wahi folder hona chahiye jisme artisan aur .env pehle se hain
+      - name: Check server folder and PHP version
+        run: |
+          ssh hostinger "test -f '$DEPLOY_PATH/artisan' && test -f '$DEPLOY_PATH/.env'" || {
+            echo "ERROR: '$DEPLOY_PATH' mein artisan ya .env nahi mila. DEPLOY_PATH secret check karo."; exit 1; }
+          ssh hostinger "$PHP_BIN -r 'exit(version_compare(PHP_VERSION, \"8.2.0\", \">=\") ? 0 : 1);'" || {
+            echo "ERROR: server ka '$PHP_BIN' PHP 8.2 se purana hai. PHP_BIN variable mein 8.2+ ka path do."; exit 1; }
+
+      - name: Upload code${{ env.DRY_RUN == 'true' && ' (DRY RUN - kuch nahi badlega)' || '' }}
+        run: |
+          # --checksum: sirf wahi files jaati hain jinka content sach mein badla hai
+          # (times/permissions nahi chhede jaate: nayi file ko server khud abhi ka time deta hai)
+          OPTS="-rlz --checksum --itemize-changes"
+          if [ "$DRY_RUN" = "true" ]; then OPTS="$OPTS --dry-run"; fi
+
+          # Output file mein (pipe nahi): koi bhi rsync fail ho to step yahin fail ho jaata hai
+          : > /tmp/changes.txt
+          # Code folders: repo jaisa hi bana do (repo se hataayi gayi files server se bhi hat jaati hain)
+          rsync $OPTS --delete --exclude='/bootstrap/cache/' \
+            app bootstrap config database resources routes vendor \
+            hostinger:"$DEPLOY_PATH/" >> /tmp/changes.txt
+          rsync $OPTS artisan composer.json composer.lock hostinger:"$DEPLOY_PATH/" >> /tmp/changes.txt
+          # public: kuch delete nahi hota, .htaccess aur storage (uploads) chhode jaate hain
+          rsync $OPTS --exclude='.htaccess' --exclude='/storage' public/ hostinger:"$DEPLOY_PATH/public/" >> /tmp/changes.txt
+
+          echo
+          echo "================ Summary ================"
+          echo "Badli / nayi files : $(grep -c '^[<>]f' /tmp/changes.txt || true)"
+          echo "Hatne wali files   : $(grep -c '^\*deleting' /tmp/changes.txt || true)"
+          echo "  (inme vendor     : $(grep -E '^(\*deleting|[<>]f)' /tmp/changes.txt | grep -c ' vendor/' || true))"
+          echo
+          echo "vendor ke bahar ki saari badli / hatne wali files:"
+          grep -E '^(\*deleting|[<>]f)' /tmp/changes.txt | grep -v ' vendor/' || echo "  (koi nahi)"
+          if [ "$DRY_RUN" = "true" ]; then
+            echo
+            echo "DRY RUN: server par kuch nahi badla. Upar ki list check karo."
+            echo "'*deleting' wali file server par hai par git mein nahi: wo server par kiya gaya manual change ho sakta hai."
+          fi
+
+      - name: Migrate and refresh caches
+        if: env.DRY_RUN != 'true'
+        run: |
+          ssh hostinger "set -e
+            cd '$DEPLOY_PATH'
+            $PHP_BIN artisan migrate --force
+            $PHP_BIN artisan optimize:clear
+            $PHP_BIN artisan optimize
+            $PHP_BIN artisan queue:restart"
+
+      - name: Clean up key
+        if: always()
+        run: rm -f ~/.ssh/id_deploy

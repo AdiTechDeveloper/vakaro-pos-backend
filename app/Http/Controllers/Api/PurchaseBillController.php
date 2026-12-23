@@ -366,7 +366,8 @@ class PurchaseBillController extends Controller
             $user = Auth::user();
             $storeId = $user->store_id;
             $branchId = (int) $request->branch_id;
-            $supplier = Supplier::where('store_id', $storeId)->find($validated['supplier_id']);
+            // Supplier row lock: ek hi supplier ke bill ek-ek karke save hote hain
+            $supplier = Supplier::where('store_id', $storeId)->lockForUpdate()->find($validated['supplier_id']);
             $branch = Branch::where('store_id', $storeId)->find($validated['branch_id']);
 
             if (! $supplier || ! $branch) {
@@ -375,6 +376,24 @@ class PurchaseBillController extends Controller
                 return response()->json([
                     'status' => false,
                     'message' => 'Invalid supplier or branch for this store.',
+                ], 422);
+            }
+
+            // Double click se do request ek saath aayein to upar wala unique check dono ko pass kar deta hai
+            // (dono ke waqt bill abhi bana nahi tha). Lock ke baad dobara dekho: doosri request yahan rukegi.
+            // withTrashed: upar wala Rule::unique bhi deleted bills ginta hai.
+            $alreadySaved = PurchaseBill::withTrashed()
+                ->where('supplier_id', $supplier->id)
+                ->where('bill_no', $validated['bill_no'])
+                ->exists();
+
+            if ($alreadySaved) {
+                DB::rollBack();
+
+                return response()->json([
+                    'status' => false,
+                    'message' => 'This bill number is already saved for this supplier.',
+                    'errors' => ['bill_no' => ['This bill number is already saved for this supplier.']],
                 ], 422);
             }
 
