@@ -204,7 +204,8 @@ class PurchaseBillController extends Controller
             ->first();
 
         if ($lastBatch) {
-            $lastNumber = (int) substr($lastBatch->batch_no, -3);
+            // Last part, not the last 3 digits: 1000 ke baad number wapas 001 na ho jaye
+            $lastNumber = (int) Str::afterLast($lastBatch->batch_no, '-');
             $nextNumber = str_pad($lastNumber + 1, 3, '0', STR_PAD_LEFT);
         } else {
             $nextNumber = '001';

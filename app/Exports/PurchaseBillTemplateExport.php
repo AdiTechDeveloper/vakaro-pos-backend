@@ -140,7 +140,7 @@ class PurchaseBillDataTemplateSheet implements FromArray, ShouldAutoSize, WithCo
 
             if ($heading === 'discount_type' || $count > 0) {
                 $column = Coordinate::stringFromColumnIndex($index + 1);
-                $sheet->setDataValidation("{$column}2:{$column}2001", (new DataValidation)
+                $sheet->setDataValidation("{$column}2:{$column}100001", (new DataValidation)
                     ->setType(DataValidation::TYPE_LIST)
                     ->setAllowBlank(true)
                     ->setShowDropDown(true)
@@ -176,7 +176,7 @@ class PurchaseBillInstructionsSheet implements FromArray, ShouldAutoSize, WithHe
             ['HOW IT WORKS', '', 'Replace the sample rows with your own bills. Rows with bill_no SAMPLE-001 and SAMPLE-002 are not imported.', ''],
             ['HOW IT WORKS', '', 'Suppliers and products must already exist in the software. Choose them from the dropdown in the cell or copy them from the Reference sheet.', ''],
             ['HOW IT WORKS', '', 'If any row of a bill has an error, that whole bill is skipped and the other bills are still saved. Fix it and upload again; bills already saved are not saved twice.', ''],
-            ['HOW IT WORKS', '', 'Do not change the column headings. Maximum 2,000 rows in a file and 200 products in a bill.', ''],
+            ['HOW IT WORKS', '', 'Do not change the column headings. Maximum 1,00,000 rows in a file and 200 products in a bill.', ''],
             ['branch', 'Yes', 'Branch name. Can be blank if you have only one branch.', 'Main Branch'],
             ['supplier_name', 'Yes', 'Supplier name as saved in the software.', 'ABC Traders'],
             ['bill_date', 'Yes', 'Day/month/year. Cannot be in the future.', '25/12/2026'],

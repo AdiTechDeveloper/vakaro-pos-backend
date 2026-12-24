@@ -4,7 +4,6 @@ namespace App\Http\Controllers\Api;
 
 use App\Exports\PurchaseBillTemplateExport;
 use App\Http\Controllers\Controller;
-use App\Imports\PurchaseBillRowsImport;
 use App\Models\Branch;
 use App\Models\GstRate;
 use App\Models\Product;
@@ -23,13 +22,18 @@ use PhpOffice\PhpSpreadsheet\Shared\Date as ExcelDate;
 /**
  * Bulk purchase bill import from Excel.
  *
- * Yahan sirf file padhi aur check hoti hai (wahi rules jo purchase bill form me hain). Har bill
+ * File browser me padhi jaati hai (Pos_Frontend/src/utils/purchaseBillExcel.js) aur rows chhote
+ * batches me aati hain. Isse 1 lakh rows ki file bhi server ke time / memory limit me nahi atakti.
+ * Ek bill ki saari rows hamesha ek hi batch me aati hain.
+ *
+ * Yahan rows check hoti hain (wahi rules jo purchase bill form me hain). Har bill
  * PurchaseBillController::store() se hi save hota hai, taaki GST, stock, batch, inward number,
  * ITC aur payment ka hisaab form se bane bill jaisa hi rahe.
  */
 class PurchaseBillImportController extends Controller
 {
-    private const MAX_ROWS = 2000;
+    /** Rows in one request (MAX_GROUP_ROWS in purchaseBillExcel.js), not in the whole file. */
+    private const MAX_ROWS = 5000;
 
     private const MAX_LINES = 200;
 
@@ -40,8 +44,6 @@ class PurchaseBillImportController extends Controller
     private const CODE_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9\/\-_. ]*$/';
 
     private const REFERENCE_PATTERN = '/^[A-Za-z0-9][A-Za-z0-9\/\-_. #]*$/';
-
-    private const REQUIRED_HEADINGS = ['supplier_name', 'bill_no', 'bill_date', 'qty', 'purchase_rate', 'mrp', 'selling_price'];
 
     /** Bill numbers and suppliers of the template's sample rows. */
     private const SAMPLE_BILLS = ['SAMPLE-001', 'SAMPLE-002'];
@@ -106,55 +108,38 @@ class PurchaseBillImportController extends Controller
         }
 
         $request->validate([
-            'file' => 'required|file|mimes:xlsx,xls,csv,txt|max:10240',
+            'rows' => 'required|array|min:1|max:'.self::MAX_ROWS,
         ]);
 
         set_time_limit(300);
 
-        try {
-            $sheetRows = Excel::toCollection(new PurchaseBillRowsImport, $request->file('file'))->first() ?? collect();
-        } catch (\Throwable $e) {
-            report($e);
-
-            return $this->fail('The Excel file could not be read. Please use the sample template.');
-        }
-
-        // Empty rows are dropped, but the real Excel row number is kept (row 1 = headings).
+        // [['row' => Excel row number, 'cells' => [heading => value]], ...]
         $rows = [];
-        foreach ($sheetRows as $index => $row) {
-            $cells = array_map(fn ($value) => $this->text($value), $row->toArray());
-
-            if (implode('', $cells) !== '') {
-                $rows[] = ['row' => $index + 2, 'cells' => $cells];
-            }
-        }
-
-        if (! $rows) {
-            return $this->fail('The file has no purchase bill rows.');
-        }
-
-        $missing = array_diff(self::REQUIRED_HEADINGS, array_keys($rows[0]['cells']));
-        if ($missing) {
-            return $this->fail('Column "'.implode('", "', $missing).'" was not found. Please download the template and keep its headings unchanged.');
-        }
-
-        if (count($rows) > self::MAX_ROWS) {
-            return $this->fail('Too many rows. Please import at most '.self::MAX_ROWS.' rows at a time.');
+        foreach ($request->input('rows') as $item) {
+            $rows[] = [
+                'row' => (int) ($item['row'] ?? 0),
+                'cells' => array_map(fn ($value) => is_scalar($value) ? $this->text($value) : '', (array) ($item['cells'] ?? [])),
+            ];
         }
 
         $this->loadLookups($user);
 
         [$bills, $errors] = $this->groupIntoBills($rows);
 
-        if (! $bills && ! $errors) {
-            return $this->fail('This file has only the sample rows (bill_no SAMPLE-001 / SAMPLE-002), so nothing was imported. Write your own bills in the "Purchase Bills" sheet, save the file and upload it again.');
-        }
-
         $skipped = 0;
         $created = [];
+        $alreadySaved = [];
         $warnings = [];
 
         foreach ($bills as $bill) {
+            // Same file dobara upload (ya beech me ruka import): jo bill ban chuka hai use chhod do
+            if ($bill['supplier'] && PurchaseBill::withTrashed()
+                ->where('supplier_id', $bill['supplier']->id)->where('bill_no', $bill['bill_no'])->exists()) {
+                $alreadySaved[] = $this->issue($bill['rows'][0]['row'], $bill['bill_no'], ['This bill number is already saved for this supplier.']);
+
+                continue;
+            }
+
             [$payload, $billErrors, $billWarnings] = $this->buildPayload($bill);
             $saved = null;
 
@@ -184,18 +169,16 @@ class PurchaseBillImportController extends Controller
             array_push($warnings, ...$billWarnings);
         }
 
-        usort($errors, fn ($a, $b) => $a['row'] <=> $b['row']);
-
         return response()->json([
             'status' => true,
             'message' => 'Purchase bill import completed.',
             'summary' => [
-                'total_rows' => count($rows),
-                'total_bills' => count($bills),
                 'created' => count($created),
+                'already_saved' => count($alreadySaved),
                 'skipped' => $skipped,
             ],
             'created_bills' => $created,
+            'already_saved' => $alreadySaved,
             'errors' => $errors,
             'warnings' => $warnings,
         ]);
@@ -314,9 +297,6 @@ class PurchaseBillImportController extends Controller
 
         if (mb_strlen($billNo) > 20 || ! preg_match(self::CODE_PATTERN, $billNo)) {
             $headerErrors[] = 'Bill number can have at most 20 characters: letters, numbers and / - _ .';
-        } elseif ($bill['supplier'] && PurchaseBill::withTrashed()
-            ->where('supplier_id', $bill['supplier']->id)->where('bill_no', $billNo)->exists()) {
-            $headerErrors[] = 'This bill number is already saved for this supplier.';
         }
 
         $branchId = $this->findBranchId($header['branch'], $headerErrors);
@@ -952,10 +932,5 @@ class PurchaseBillImportController extends Controller
         return $user && in_array($user->role, ['admin', 'manager'], true)
             ? null
             : response()->json(['status' => false, 'message' => 'Unauthorized'], 403);
-    }
-
-    private function fail(string $message)
-    {
-        return response()->json(['status' => false, 'message' => $message], 422);
     }
 }
