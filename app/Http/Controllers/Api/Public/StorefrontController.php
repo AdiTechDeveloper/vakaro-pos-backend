@@ -359,9 +359,10 @@ class StorefrontController extends Controller
         if ($this->hasCol('branches', 'is_active')) {
             $q->where(fn($w) => $w->where('is_active', 1)->orWhereNull('is_active'));
         }
-        // Admin ne Online Settings me is branch ko OFF kiya ho to wo online store par nahi (list, link, order sab band)
+        // Admin ne Online Settings me branch "Close" ki ho to wo list me rehti hai, par band (kali) dikhti hai
+        // aur order nahi leti (Zomato jaisa). Isliye yahan filter nahi, sirf flag padhte hain.
         if ($this->hasCol('branches', 'online_enabled')) {
-            $q->where(fn($w) => $w->where('online_enabled', 1)->orWhereNull('online_enabled'));
+            $q->addSelect('online_enabled as branch_online');
         }
 
         return $q;
@@ -451,6 +452,8 @@ class StorefrontController extends Controller
         $prefix = ($s->slug ?? null) ?: (Str::slug($base) ?: 'store');
         $s->slug = "{$prefix}-b{$br->id}";
         $s->fulfil_branch_id = (int) $br->id;
+        // NULL = purani row, ON maano
+        $s->branch_closed = isset($br->branch_online) && ! (bool) $br->branch_online;
 
         return $s;
     }
@@ -588,7 +591,11 @@ class StorefrontController extends Controller
             'address' => $s->address,
             'open_time' => $s->open_time,
             'close_time' => $s->close_time,
-            'is_open_now' => $this->isOpenNow($s->open_time, $s->close_time),
+            'is_open_now' => $this->isListingOpen($s),
+            // branch_closed = admin ne branch band ki hai; hours = timing ke bahar; null = khuli
+            'closed_reason' => ! empty($s->branch_closed)
+                ? 'branch_closed'
+                : ($this->isOpenNow($s->open_time, $s->close_time) ? null : 'hours'),
             'accepts_delivery' => (bool) $s->accepts_delivery,
             'accepts_pickup' => (bool) $s->accepts_pickup,
             'min_order_amount' => (float) $minOrder,
@@ -596,6 +603,12 @@ class StorefrontController extends Controller
             'free_delivery_above' => $s->free_delivery_above !== null ? (float) $s->free_delivery_above : null,
             'prep_minutes' => (int) $s->prep_minutes,
         ];
+    }
+
+    // Listing abhi order le sakti hai? Branch band na ho aur timing ke andar ho.
+    public function isListingOpen(object $s): bool
+    {
+        return empty($s->branch_closed) && $this->isOpenNow($s->open_time ?? null, $s->close_time ?? null);
     }
 
     public function isOpenNow(?string $open, ?string $close): bool

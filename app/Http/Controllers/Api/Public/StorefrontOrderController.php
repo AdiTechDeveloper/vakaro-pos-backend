@@ -59,7 +59,8 @@ class StorefrontOrderController extends Controller
         if (! $listing->fulfil_branch_id) {
             return $this->fail('This store is not accepting online orders right now.', 422);
         }
-        if (! $front->isOpenNow($listing->open_time, $listing->close_time)) {
+        // Branch band ho (admin ne Close kiya) ya timing ke bahar: order nahi
+        if (! $front->isListingOpen($listing)) {
             return $this->fail("{$listing->display_name} is closed right now.", 422);
         }
 
