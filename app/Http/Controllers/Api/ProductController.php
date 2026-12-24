@@ -200,8 +200,26 @@ class ProductController extends Controller
         } else {
             $query->orderBy('products.name');
         }
+        // Same name + same expiry: id keeps the order fixed, so pages never repeat or skip a product
+        $query->orderBy('products.id');
 
-        $products = $query->get();
+        // ?page= aaye to sirf us page ke products (POS scroll par load karta hai).
+        // Bina page ke purana behaviour: poori list (sale bill, substitutes, reports).
+        $paginate = $request->filled('page');
+        $page = max((int) $request->input('page', 1), 1);
+        $perPage = min(max((int) $request->input('per_page', 40), 1), 200);
+        $hasMore = false;
+
+        if ($paginate) {
+            // One extra row tells whether another page exists, without a slow COUNT on a big table
+            $products = $query->skip(($page - 1) * $perPage)->take($perPage + 1)->get();
+            $hasMore = $products->count() > $perPage;
+            if ($hasMore) {
+                $products = $products->slice(0, $perPage)->values();
+            }
+        } else {
+            $products = $query->get();
+        }
 
         // last purchase bill: saare matched products ke liye, ek hi query
         $ids = $products->pluck('id');
@@ -282,10 +300,19 @@ class ProductController extends Controller
             return $data;
         });
 
-        return response()->json([
+        $response = [
             'status' => true,
             'products' => $products,
-        ], 200);
+        ];
+        if ($paginate) {
+            $response['meta'] = [
+                'page' => $page,
+                'per_page' => $perPage,
+                'has_more' => $hasMore,
+            ];
+        }
+
+        return response()->json($response, 200);
     }
 public function matchProductsForPurchase(Request $request)
 {
