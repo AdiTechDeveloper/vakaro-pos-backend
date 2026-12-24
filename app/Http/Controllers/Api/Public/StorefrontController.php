@@ -604,7 +604,8 @@ class StorefrontController extends Controller
             return true; // timings set nahi hain to hamesha open maano
         }
 
-        $now = now()->format('H:i:s');
+        // Store timings are local shop hours; the app clock is UTC, so compare in the shop's timezone
+        $now = now(config('app.store_timezone', 'Asia/Kolkata'))->format('H:i:s');
 
         return $open <= $close
             ? ($now >= $open && $now <= $close)
