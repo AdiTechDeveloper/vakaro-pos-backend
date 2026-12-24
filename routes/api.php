@@ -23,6 +23,7 @@ use App\Http\Controllers\Api\PosTerminalController;
 use App\Http\Controllers\Api\PriceOverrideController;
 use App\Http\Controllers\Api\ProductController;
 use App\Http\Controllers\Api\PurchaseBillController;
+use App\Http\Controllers\Api\PurchaseBillImportController;
 use App\Http\Controllers\Api\PurchaseLineController;
 use App\Http\Controllers\Api\PurchaseReportController;
 use App\Http\Controllers\Api\PurchaseReturnController;
@@ -241,6 +242,9 @@ Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.res
 // Purchasebill routes
 Route::middleware(['auth:sanctum', 'token.expiry', 'extend.token', 'api.auth.response', 'feature:purchase_bills'])->group(function () {
     Route::get('/purchase-bill', [PurchaseBillController::class, 'index']);
+    // Excel import: {id} wale route se pehle rehna zaroori hai
+    Route::get('/purchase-bill/import-template', [PurchaseBillImportController::class, 'template']);
+    Route::post('/purchase-bill/import', [PurchaseBillImportController::class, 'import']);
     Route::get('/purchase-bill/{id}', [PurchaseBillController::class, 'show']);
     Route::post('/purchase-bill', [PurchaseBillController::class, 'store']);
     Route::put('/purchase-bill/{id}', [PurchaseBillController::class, 'update']);
