@@ -1,0 +1,5 @@
+﻿branch_name,bill_no,bill_date,customer_name,customer_mobile,product,qty,selling_price,cash_amount,online_amount
+Your Branch Name,S-1,2026-12-20,Ramesh Patel,9000000001,8901747000854,2,99,238,
+Your Branch Name,S-1,2026-12-20,Ramesh Patel,9000000001,MOOG DAAL,1,40,238,
+Your Branch Name,S-2,2026-12-20,Mehul Shah,9000000002,Basmati Rice,1,580,200,380
+Your Branch Name,S-3,2026-12-21,Kiran Joshi,9000000003,Basmati Rice,1,580,,
