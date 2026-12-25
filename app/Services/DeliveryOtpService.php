@@ -29,7 +29,7 @@ class DeliveryOtpService
 
     public const RESEND_COOLDOWN_SECONDS = 60;
 
-    /** Order ke liye OTP bana do (agar pehle se nahi hai) aur SMS bhejo. SMS gaya to true. */
+    /** Order ke liye OTP bana do (agar pehle se nahi hai) aur bhejo (WhatsApp, warna SMS). Gaya to true. */
     public function issue(OnlineOrder $order): bool
     {
         if (empty($order->delivery_otp_enc)) {
@@ -43,7 +43,7 @@ class DeliveryOtpService
             ])->save();
         }
 
-        return $this->send($order);
+        return $this->send($order) !== null;
     }
 
     /** Naye delivery person ko assign hone par attempts / lock saaf (OTP wahi rehta hai jo customer ke paas hai). */
@@ -95,9 +95,12 @@ class DeliveryOtpService
             $o->delivery_otp_resends = (int) $o->delivery_otp_resends + 1;
             $o->save();
 
-            return $this->send($o)
-                ? ['ok' => true, 'message' => 'OTP sent again to the customer.', 'retry_after' => self::RESEND_COOLDOWN_SECONDS, 'code' => 200]
-                : ['ok' => false, 'message' => 'SMS could not be sent. The customer can see the OTP on their order page.', 'retry_after' => 0, 'code' => 502];
+            // Resend: pehla shayad WhatsApp pe nahi pahuncha, is baar SMS pehle
+            $channel = $this->send($o, true);
+
+            return $channel !== null
+                ? ['ok' => true, 'message' => 'OTP sent again to the customer '.OtpMessenger::viaText($channel).'.', 'retry_after' => self::RESEND_COOLDOWN_SECONDS, 'code' => 200, 'channel' => $channel]
+                : ['ok' => false, 'message' => 'OTP could not be sent. The customer can see the OTP on their order page.', 'retry_after' => 0, 'code' => 502];
         });
     }
 
@@ -180,23 +183,25 @@ class DeliveryOtpService
         return preg_match('/^[6-9]\d{9}$/', $last10) ? '+91'.$last10 : null;
     }
 
-    /** TextBee (storefront login OTP wali hi config). Success par true. */
-    private function send(OnlineOrder $order): bool
+    /**
+     * OTP customer ko bhejo: pehle WhatsApp template (whatsapp.otp.delivery_template),
+     * woh approve na ho / fail ho to TextBee SMS. Jis channel se gaya woh lautata hai, warna null.
+     */
+    private function send(OnlineOrder $order, bool $preferSms = false): ?string
     {
         $otp = $this->plain($order);
         if ($otp === null) {
-            return false;
+            return null;
         }
 
         $to = $this->e164((string) $order->customer_mobile);
         if ($to === null) {
             Log::error('Delivery OTP: invalid customer mobile.', ['order' => $order->order_no, 'mobile' => $order->customer_mobile]);
 
-            return false;
+            return null;
         }
-        $amount = $order->payment_method === 'cod'
-            ? ' Pay Rs '.rtrim(rtrim(number_format((float) $order->total, 2, '.', ''), '0'), '.').' cash.'
-            : '';
+        $cash = rtrim(rtrim(number_format((float) $order->total, 2, '.', ''), '0'), '.');
+        $amount = $order->payment_method === 'cod' ? " Pay Rs {$cash} cash." : '';
         // 160 characters ke andar rakho: ek hi SMS jaee (lamba SMS 2 parts mein jata hai aur phone par fail hone ka chance badhta hai)
         $message = "Vakaro: Order {$order->order_no} out for delivery. Delivery OTP {$otp}. Share only after you get your order.{$amount}";
 
@@ -204,6 +209,26 @@ class DeliveryOtpService
             Log::info("Delivery OTP for {$order->order_no} ({$to}): {$otp}");
         }
 
+        // WhatsApp template: {{1}} order no, {{2}} OTP, {{3}} cash to collect ("-" if prepaid)
+        $channel = app(OtpMessenger::class)->sendDelivery(
+            $to,
+            (string) $order->order_no,
+            $otp,
+            $order->payment_method === 'cod' ? 'Rs '.$cash : '-',
+            fn () => $this->sendSms($to, $message),
+            $preferSms
+        );
+
+        if ($channel !== null) {
+            $order->forceFill(['delivery_otp_sent_at' => now()])->save();
+        }
+
+        return $channel;
+    }
+
+    /** TextBee (storefront login OTP wali hi config). Success par true. */
+    private function sendSms(string $to, string $message): bool
+    {
         $apiKey = config('services.textbee.api_key');
         $baseUrl = rtrim((string) config('services.textbee.base_url', ''), '/');
         $deviceId = config('services.textbee.device_id');
@@ -241,12 +266,8 @@ class DeliveryOtpService
 
         if (! $accepted) {
             Log::error('TextBee delivery OTP SMS failed.', ['status' => $response->status(), 'response_body' => $body]);
-
-            return false;
         }
 
-        $order->forceFill(['delivery_otp_sent_at' => now()])->save();
-
-        return true;
+        return $accepted;
     }
 }

@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\StorefrontCustomer;
 use App\Models\StorefrontOtp;
 use App\Models\StorefrontSession;
+use App\Services\OtpMessenger;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -74,14 +75,32 @@ class StorefrontAuthController extends Controller
             'ip' => $request->ip(),
         ]);
 
-        if ($error = $this->sendSms($mobile, $otp)) {
-            $record->delete(); // SMS gaya hi nahi, to user turant dobara try kar sake
-            return $error;
+        // Pehle WhatsApp, fail ho to SMS. 10 minute ke andar dobara maanga to
+        // pehla shayad WhatsApp pe nahi pahuncha, is baar SMS pehle.
+        $isResend = $last && $last->verified_at === null
+            && $last->created_at->gte(now()->subMinutes(10));
+
+        if (app()->environment('local')) {
+            Log::info("Storefront OTP for {$mobile}: {$otp}");
+        }
+
+        $channel = app(OtpMessenger::class)->sendLogin(
+            $mobile,
+            $otp,
+            fn () => $this->sendSms($mobile, $otp),
+            $isResend
+        );
+
+        if ($channel === null) {
+            $record->delete(); // OTP gaya hi nahi, to user turant dobara try kar sake
+
+            return response()->json(['status' => false, 'message' => 'OTP could not be sent. Please try again.'], 502);
         }
 
         return response()->json([
             'status' => true,
-            'message' => 'OTP sent successfully.',
+            'channel' => $channel,
+            'message' => 'OTP sent '.OtpMessenger::viaText($channel).'.',
             'retry_after' => self::RESEND_SECONDS,
         ]);
     }
@@ -178,17 +197,10 @@ class StorefrontAuthController extends Controller
     }
 
     /**
-     * SMS bhejta hai (purane portal wali hi TextBee config use hoti hai).
-     * Success par null, fail par ready JSON error response deta hai.
+     * SMS fallback (purane portal wali hi TextBee config). TextBee ne le liya to true.
      */
-    private function sendSms(string $mobile, string $otp): ?JsonResponse
+    private function sendSms(string $mobile, string $otp): bool
     {
-        // Local machine par SMS nahi jata, OTP storage/logs/laravel.log mein milta hai
-                // Local par debugging ke liye OTP log mein bhi likhte hain (SMS phir bhi jata hai)
-        if (app()->environment('local')) {
-            Log::info("Storefront OTP for {$mobile}: {$otp}");
-        }
-
         $apiKey = config('services.textbee.api_key');
         $baseUrl = rtrim((string) config('services.textbee.base_url', ''), '/');
         $deviceId = config('services.textbee.device_id');
@@ -196,7 +208,7 @@ class StorefrontAuthController extends Controller
         if (! $apiKey || ! $baseUrl) {
             Log::error('TextBee configuration is incomplete.');
 
-            return response()->json(['status' => false, 'message' => 'SMS service is not configured.'], 500);
+            return false;
         }
 
         try {
@@ -210,7 +222,7 @@ class StorefrontAuthController extends Controller
         } catch (ConnectionException $e) {
             Log::error('TextBee connection failed.', ['error' => $e->getMessage()]);
 
-            return response()->json(['status' => false, 'message' => 'SMS service is temporarily unavailable.'], 502);
+            return false;
         }
 
         $body = $response->json();
@@ -223,10 +235,8 @@ class StorefrontAuthController extends Controller
 
         if (! $accepted) {
             Log::error('TextBee OTP SMS failed.', ['status' => $response->status(), 'response_body' => $body]);
-
-            return response()->json(['status' => false, 'message' => 'OTP SMS could not be sent. Please try again.'], 502);
         }
 
-        return null;
+        return $accepted;
     }
 }

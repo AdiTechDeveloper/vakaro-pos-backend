@@ -29,6 +29,8 @@ Yeh Customer Portal aur Ecommerce login, dono ke OTP ke liye hai.
 
 ## Delivery OTP template
 
+> Naye aur poore steps (body text, sample values, reject hone par kya karein) **`wp.md`** mein hain. Wahi follow karein.
+
 Yeh customer ko tab jayega jab online order delivery ke liye niklega.
 
 1. **WhatsApp → WhatsApp Templates → Add new whatsapp template** kholein.
@@ -56,6 +58,8 @@ Yeh customer ko tab jayega jab online order delivery ke liye niklega.
 Agar panel blank `-` value accept nahi karta, The Adi Tech se confirm karein ki prepaid aur COD orders ke liye alag templates chahiye ya nahi.
 
 ## Admin approval OTP template
+
+> **Ab zaroorat nahi:** admin approval OTP ab `vakaro_login_otp` (Authentication) se jata hai. Yeh section sirf reference ke liye hai.
 
 Yeh manager ke sales return ya purchase-bill edit approval request par store admin ko jayega.
 
@@ -187,6 +191,9 @@ Details milne ke baad implementation mein:
 
 ## Abhi code ki sthiti
 
-- Customer Portal, Ecommerce login, delivery aur admin approval OTP abhi TextBee ko call karte hain.
-- Daily report ka WhatsApp sender default mein `log` mode par hai—iska matlab real WhatsApp message nahi jaata.
-- The Adi Tech ka API format abhi confirm nahi hai. Isliye credentials aur approved templates milne se pehle WhatsApp sending enable nahi ki gayi hai.
+- Customer Portal, Ecommerce login aur admin approval OTP pehle WhatsApp `vakaro_login_otp` se jaate hain. WhatsApp fail ho to TextBee SMS jata hai.
+- Delivery OTP pehle WhatsApp `vakaro_delivery_otp` se jata hai. Jab tak yeh template approve nahi hota, SMS se jata hai.
+- Resend (dobara OTP) mein pehle SMS jata hai, phir WhatsApp.
+- WhatsApp sirf tab use hota hai jab `.env` mein `WHATSAPP_DRIVER=http` aur `WHATSAPP_API_URL` set ho.
+- Daily report WhatsApp se bhejna abhi baaki hai (agla step). Report PDF ke roop mein jayegi, naya template `vakaro_daily_report_pdf` (Document header) banana hai. Steps `wp.md` mein hain.
+- Poori detail: `wp.md`.

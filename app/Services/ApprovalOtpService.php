@@ -12,7 +12,7 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Manager ke sensitive kaam par ADMIN ke number par OTP jata hai (TextBee SMS).
+ * Manager ke sensitive kaam par ADMIN ke number par OTP jata hai (WhatsApp, fail ho to TextBee SMS).
  * Admin OTP manager ko batata hai, manager use daalta hai, tabhi kaam hota hai.
  *
  *   Actions : sales_return, purchase_bill_update
@@ -133,15 +133,29 @@ class ApprovalOtpService
             Log::info("Approval OTP [{$action}] for {$subject} ({$phone}): {$plain}");
         }
 
-        if (! $this->sendSms($phone, $message)) {
+        // Pehle WhatsApp (vakaro_login_otp), fail ho to SMS. Agar 10 min ke andar
+        // pehle bhi bheja tha (resend), to is baar SMS pehle.
+        $isResend = $active && $active->sent_at && $active->sent_at->gte(now()->subMinutes(10));
+
+        $channel = app(OtpMessenger::class)->sendLogin(
+            $phone,
+            $plain,
+            fn () => $this->sendSms($phone, $message),
+            (bool) $isResend
+        );
+
+        if ($channel === null) {
             $row->delete();
 
-            return $this->fail(502, 'OTP SMS could not be sent to the admin. Please try again.');
+            return $this->fail(502, 'OTP could not be sent to the admin. Please try again.');
         }
 
         $row->forceFill(['sent_at' => now()])->save();
 
-        return $this->otpRequired($row, 'OTP sent to the admin ('.$this->mask($phone).'). Enter it to continue.', self::RESEND_COOLDOWN_SECONDS);
+        $res = $this->otpRequired($row, 'OTP sent to the admin '.OtpMessenger::viaText($channel).' ('.$this->mask($phone).'). Enter it to continue.', self::RESEND_COOLDOWN_SECONDS);
+        $res['body']['channel'] = $channel;
+
+        return $res;
     }
 
     protected function verify(User $user, string $action, int $subjectId, string $code): array

@@ -31,6 +31,25 @@ return [
         'language' => env('WHATSAPP_TEMPLATE_LANG', 'en'),
     ],
 
+    // OTP on WhatsApp (needs driver "http"). If WhatsApp fails, the OTP goes by
+    // TextBee SMS as before. Leave a template name empty to send that OTP by SMS only.
+    'otp' => [
+        'enabled' => (bool) env('WHATSAPP_OTP_ENABLED', true),
+
+        // AUTHENTICATION template: body {{1}} = OTP, plus a "Copy code" button.
+        // Used for customer portal login, online store login and admin approval OTP.
+        'login_template' => env('WHATSAPP_LOGIN_OTP_TEMPLATE', 'vakaro_login_otp'),
+        'login_language' => env('WHATSAPP_LOGIN_OTP_LANG', 'en'),
+
+        // Delivery confirm template: {{1}} order no, {{2}} OTP, {{3}} cash to collect (or "-").
+        // Until it is approved, WhatsApp refuses it and the delivery OTP goes by SMS.
+        'delivery_template' => env('WHATSAPP_DELIVERY_OTP_TEMPLATE', 'vakaro_delivery_otp'),
+        'delivery_language' => env('WHATSAPP_DELIVERY_OTP_LANG', 'en'),
+
+        // Seconds to wait for WhatsApp before trying SMS.
+        'timeout' => (int) env('WHATSAPP_OTP_TIMEOUT', 8),
+    ],
+
     'http' => [
         // Full URL of the "send message" endpoint of your provider.
         // {phone_id} and {waba_id} in the URL are replaced with the values below.

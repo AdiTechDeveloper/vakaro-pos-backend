@@ -7,6 +7,7 @@ use App\Models\CustomerPortalOtp;
 use App\Models\CustomerPortalSession;
 use App\Models\CustomerWalletTransaction;
 use App\Models\SalesBill;
+use App\Services\OtpMessenger;
 use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Hash;
@@ -28,6 +29,56 @@ class CustomerPortalController extends Controller
             return response()->json(['status' => false, 'message' => 'Customer not found.'], 404);
         }
 
+        $otp = (string) random_int(100000, 999999);
+
+        // Asking again within 10 minutes: the first OTP may not have reached
+        // WhatsApp (number not on WhatsApp), so try SMS first this time.
+        $isResend = CustomerPortalOtp::where('mobile', $mobile)
+            ->whereNull('verified_at')
+            ->where('created_at', '>=', now()->subMinutes(10))
+            ->exists();
+
+        $channel = app(OtpMessenger::class)->sendLogin(
+            $mobile,
+            $otp,
+            fn () => $this->sendOtpSms($mobile, $otp),
+            $isResend
+        );
+
+        if ($channel === null) {
+            $configured = OtpMessenger::whatsappReady()
+                || (config('services.textbee.api_key') && config('services.textbee.base_url'));
+
+            return response()->json([
+                'status' => false,
+                'message' => $configured
+                    ? 'OTP could not be sent. Please try again.'
+                    : 'SMS service is not configured.',
+            ], $configured ? 502 : 500);
+        }
+
+        CustomerPortalOtp::where('mobile', $mobile)
+            ->whereNull('verified_at')
+            ->delete();
+
+        CustomerPortalOtp::create([
+            'mobile' => $mobile,
+            'otp_hash' => Hash::make($otp),
+            'expires_at' => now()->addMinutes(5),
+            'verified_at' => null,
+            'attempts' => 0,
+        ]);
+
+        return response()->json([
+            'status' => true,
+            'channel' => $channel,
+            'message' => 'OTP sent '.OtpMessenger::viaText($channel).'.',
+        ]);
+    }
+
+    /** TextBee SMS fallback. True when TextBee accepted the message. */
+    private function sendOtpSms(string $mobile, string $otp): bool
+    {
         $apiKey = config('services.textbee.api_key');
         $baseUrl = rtrim(config('services.textbee.base_url', ''), '/');
         $deviceId = config('services.textbee.device_id');
@@ -35,13 +86,8 @@ class CustomerPortalController extends Controller
         if (! $apiKey || ! $baseUrl) {
             Log::error('TextBee configuration is incomplete.');
 
-            return response()->json([
-                'status' => false,
-                'message' => 'SMS service is not configured.',
-            ], 500);
+            return false;
         }
-
-        $otp = (string) random_int(100000, 999999);
 
         try {
             $response = Http::timeout(15)
@@ -56,10 +102,7 @@ class CustomerPortalController extends Controller
                 'error' => $exception->getMessage(),
             ]);
 
-            return response()->json([
-                'status' => false,
-                'message' => 'SMS service is temporarily unavailable.',
-            ], 502);
+            return false;
         }
 
         $body = $response->json();
@@ -79,29 +122,9 @@ class CustomerPortalController extends Controller
                 'status' => $response->status(),
                 'response_body' => $body,
             ]);
-
-            return response()->json([
-                'status' => false,
-                'message' => 'OTP SMS could not be sent. Please try again.',
-            ], 502);
         }
 
-        CustomerPortalOtp::where('mobile', $mobile)
-            ->whereNull('verified_at')
-            ->delete();
-
-        CustomerPortalOtp::create([
-            'mobile' => $mobile,
-            'otp_hash' => Hash::make($otp),
-            'expires_at' => now()->addMinutes(5),
-            'verified_at' => null,
-            'attempts' => 0,
-        ]);
-
-        return response()->json([
-            'status' => true,
-            'message' => 'OTP sent successfully.',
-        ]);
+        return $smsAccepted;
     }
 
     public function verifyOtp(Request $request)
